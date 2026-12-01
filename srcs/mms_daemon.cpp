@@ -176,6 +176,9 @@ namespace erim::mms
                     }
                     return ok_json({{"paths", paths}, {"items", std::move(items)}});
                 }
+                if (op == "tree") {
+                    return ok_json({{"tree", vmd.export_tree_json()}});
+                }
                 if (op == "info") {
                     std::string path = req.value("path", std::string{});
                     json        info;
@@ -295,7 +298,7 @@ namespace erim::mms
 
                     // Identify [82]
                     if (svc.tag == 82) {
-                        session->conn->send_mms_pdu(build_identify_response(inv, "erimCompany", "erim-mms", "1.1.0"));
+                        session->conn->send_mms_pdu(build_identify_response(inv, "erimCompany", "erim-mms", "1.2.0"));
                     }
                     // GetNameList [1]
                     else if (svc.tag == 1) {

@@ -1429,6 +1429,56 @@ namespace erim::mms
         return snapshot_all_leaves().size();
     }
 
+    namespace
+    {
+        nlohmann::json build_ast_tree_json(const AstNode& node, const std::string& parent_path, bool parent_is_array) {
+            std::string cname = to_std_str(node.name);
+            std::string full_path;
+            if (parent_path.empty()) {
+                full_path = (cname == "VMD") ? "" : cname;
+            }
+            else if (parent_is_array) {
+                full_path = parent_path + "[" + cname + "]";
+            }
+            else {
+                full_path = parent_path + "." + cname;
+            }
+
+            nlohmann::json j = {
+                {"name", cname},
+                {"path", full_path},
+                {"type", var_type_cli_name(node.type)},
+                {"asn1_type", var_type_asn1_name(node.type)},
+                {"report_ms", node.report_buf_ms},
+                {"version", node.version}
+            };
+            if (node.type == VarType::Array) {
+                std::string ea = to_std_str(node.elem_type_alias);
+                j["elem_type"] = ea.empty() ? var_type_cli_name(node.elem_type) : ea;
+                j["length"]    = node.children.count();
+            }
+            if (node.type == VarType::Node || node.type == VarType::Array) {
+                nlohmann::json kids = nlohmann::json::array();
+                for (size_t i = 0; i < node.children.count(); ++i) {
+                    if (node.children[i]) {
+                        kids.push_back(build_ast_tree_json(*node.children[i], full_path, node.type == VarType::Array));
+                    }
+                }
+                j["children"] = std::move(kids);
+                j["value"]    = VmdStore::node_to_json(node);
+            }
+            else {
+                j["value"] = node.value.to_json();
+            }
+            return j;
+        }
+    } // namespace
+
+    nlohmann::json VmdStore::export_tree_json() const {
+        std::lock_guard<std::mutex> lock(m_mtx);
+        return build_ast_tree_json(m_root, {}, false);
+    }
+
     bool VmdStore::load_asn1_file(const std::string& filepath, std::string& err_out, size_t& loaded_vars) {
         std::ifstream fin(filepath);
         if (!fin) {

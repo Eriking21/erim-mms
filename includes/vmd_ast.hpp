@@ -201,6 +201,7 @@ namespace erim::mms
         std::vector<LeafSnapshot> snapshot_all_leaves() const;
         bool                      get_leaf_snapshot(std::string_view path, LeafSnapshot& out) const;
         size_t                    leaf_count() const;
+        nlohmann::json            export_tree_json() const;
 
         // ASN.1 file loading, unloading, and exporting from the live AST
         bool        load_asn1_file(const std::string& filepath, std::string& err_out, size_t& loaded_vars);
@@ -216,6 +217,8 @@ namespace erim::mms
         static std::string format_mms_data_ber(const erim::ber::BerNode& data_node);
 
         static uint64_t steady_now_ms() noexcept;
+
+        static nlohmann::json node_to_json(const AstNode& node);
 
        private:
         mutable std::mutex             m_mtx;
@@ -255,7 +258,6 @@ namespace erim::mms
         static void collect_paths(const AstNode& node, const std::string& prefix, std::vector<std::string>& out);
         static void collect_leaves(const AstNode& node, const std::string& prefix, std::vector<LeafSnapshot>& out);
         static size_t prune_by_source(AstNode& parent, std::string_view source_tag);
-        static nlohmann::json node_to_json(const AstNode& node);
         static void encode_type_spec_ber(const AstNode& node, std::vector<uint8_t>& out);
         static void export_node_asn1(
             const AstNode&              node,

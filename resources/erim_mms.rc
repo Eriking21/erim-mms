@@ -4,8 +4,8 @@
 IDI_ERIM_APP_ICON ICON "app.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,0,0
- PRODUCTVERSION 1,1,0,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "erimCompany"
             VALUE "FileDescription", "erim-mms - Servidor e Cliente MMS (ISO 9506 / IEC 61850-8-1) em C++23"
-            VALUE "FileVersion", "1.1.0.0"
+            VALUE "FileVersion", "1.2.0.0"
             VALUE "InternalName", "erim-mms"
             VALUE "LegalCopyright", "Copyright (c) 2026 erimCompany (Eriking21). Licenca MIT."
             VALUE "ProductName", "erim-mms"
-            VALUE "ProductVersion", "1.1.0"
+            VALUE "ProductVersion", "1.2.0"
         END
     END
     BLOCK "VarFileInfo"
