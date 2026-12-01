@@ -443,9 +443,32 @@ namespace erim::mms
                 return true;
             }
             case VarType::OctetString: {
+                if (!s.empty() && s[0] == '@') {
+                    std::string   fpath = trim_copy(s.substr(1));
+                    std::ifstream fin(fpath, std::ios::binary | std::ios::ate);
+                    if (!fin) {
+                        err_out = "Nao foi possivel abrir arquivo binario: '" + fpath + "'";
+                        return false;
+                    }
+                    auto sz = fin.tellg();
+                    if (sz < 0 || static_cast<uint64_t>(sz) > 48ull * 1024ull * 1024ull) {
+                        err_out = "Arquivo excede limite para OCTET STRING (48 MB); use --upload/--download (ISO 9506 File Transfer)";
+                        return false;
+                    }
+                    fin.seekg(0, std::ios::beg);
+                    if (sz > 0) {
+                        std::vector<uint8_t> buf(static_cast<size_t>(sz));
+                        if (!fin.read(reinterpret_cast<char*>(buf.data()), sz)) {
+                            err_out = "Falha ao ler arquivo binario: '" + fpath + "'";
+                            return false;
+                        }
+                        out.oct_val = ErimBytes(buf.data(), buf.size());
+                    }
+                    return true;
+                }
                 std::vector<uint8_t> bytes;
                 if (!hex_to_bytes(s, bytes)) {
-                    err_out = "OctetString deve ser hexadecimal par (ex: 0xDEADBEEF): '" + s + "'";
+                    err_out = "OctetString deve ser hexadecimal par (ex: 0xDEADBEEF) ou @<arquivo>: '" + s + "'";
                     return false;
                 }
                 if (!bytes.empty()) out.oct_val = ErimBytes(bytes.data(), bytes.size());

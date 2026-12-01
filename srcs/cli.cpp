@@ -432,6 +432,32 @@ namespace erim::cli
                 continue;
             }
 
+            if (arg == "--files") {
+                opts.list_files = true;
+                continue;
+            }
+            if (split_long(arg, "--files=", val)) {
+                opts.list_files     = true;
+                opts.list_files_ref = trim(val);
+                continue;
+            }
+            if (split_long(arg, "--upload=", val)) {
+                opts.uploads.push_back(trim(val));
+                continue;
+            }
+            if (split_long(arg, "--download=", val)) {
+                opts.downloads.push_back(trim(val));
+                continue;
+            }
+            if (split_long(arg, "--delete-file=", val)) {
+                opts.delete_files.push_back(trim(val));
+                continue;
+            }
+            if (split_long(arg, "--save-var=", val)) {
+                opts.save_vars.push_back(trim(val));
+                continue;
+            }
+
             if ((arg == "-s" && need_short_val(i, "-s", val)) || split_long(arg, "--stop=", val)) {
                 opts.has_stop    = true;
                 opts.stop_target = val;
@@ -450,7 +476,10 @@ namespace erim::cli
             if (!parse_url_list(rs, opts.tls, opts.urls, err_out)) return false;
         }
 
-        if (!opts.mode_explicit && (!opts.urls.empty() || opts.show_connections || !opts.reports.empty())) {
+        if (!opts.mode_explicit
+            && (!opts.urls.empty() || opts.show_connections || !opts.reports.empty() || !opts.uploads.empty()
+                || !opts.downloads.empty() || !opts.delete_files.empty() || !opts.save_vars.empty()))
+        {
             opts.mode = Mode::Client;
         }
         return true;
@@ -475,8 +504,13 @@ namespace erim::cli
             << "      --unload=<arquivo.asn1>            (server) Descarrega itens carregados desse .asn1\n"
             << "  -e, --export=<arquivo.asn1|->          (server) Exporta a AST atual como .asn1 ('-' = stdout)\n"
             << "  -g, --get=<[#id|#alias.]path,...>      Le valores (suporta indices [i], SEQUENCE e ARRAY)\n"
-            << "      --set=<[#id|#alias.]path:val,...>  Define valores (escalar, JSON {...} para SEQUENCE, [...] para ARRAY)\n"
+            << "      --set=<[#id|#alias.]path:val,...>  Define valores (escalar, JSON {...}/[...], ou @arquivo p/ octetstring)\n"
+            << "      --save-var=<[#id|#alias.]p=arq>    (client) Le variavel OCTET STRING e grava binario direto em arquivo\n"
             << "      --report=<[#id|#alias.]p[:stop|<ms>]> (client) Subscreve/para InformationReport on-change (BufTm > 1ms)\n"
+            << "      --files[=#id|#alias]               Lista ficheiros (ISO 9506 FileDirectory [77])\n"
+            << "      --upload=[#id|#alias:]<local>[=<remoto>]  Envia ficheiro grande em blocos 64KB (ObtainFile [46])\n"
+            << "      --download=[#id|#alias:]<remoto>[=<local>] Baixa ficheiro em blocos 64KB (FileOpen/Read/Close [72-74])\n"
+            << "      --delete-file=[#id|#alias:]<remoto>       Remove ficheiro remoto (FileDelete [76])\n"
             << "      --tls                              Ativa TLS sobre TCP (IEC 62351)\n"
             << "  -l, --list                             Lista todos os daemons (server e client) ativos\n"
             << "  -s, --stop=<dir|porta|pid|all>         Encerra daemon por diretorio, porta, PID ou todos\n"

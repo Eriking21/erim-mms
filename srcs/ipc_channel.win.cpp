@@ -49,7 +49,7 @@ namespace erim::ipc
         bool recv_frame(HANDLE h, std::string& out) {
             uint32_t len = 0;
             if (!read_exact(h, &len, sizeof(len))) return false;
-            if (len > 16u * 1024u * 1024u) return false;
+            if (len > 64u * 1024u * 1024u) return false;
             out.resize(len);
             if (len > 0 && !read_exact(h, out.data(), len)) return false;
             return true;

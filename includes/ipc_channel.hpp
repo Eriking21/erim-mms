@@ -31,6 +31,6 @@ namespace erim::ipc
         std::string_view request_json,
         std::string&     response_out,
         std::string&     err_out,
-        int              timeout_ms = 5000
+        int              timeout_ms = 60000
     );
 } // namespace erim::ipc

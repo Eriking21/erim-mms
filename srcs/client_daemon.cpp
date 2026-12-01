@@ -419,6 +419,64 @@ namespace erim::mms
                     auto lines = read_tail_file(reports_log_path, limit);
                     return ok_json({{"file", reports_log_path.string()}, {"lines", std::move(lines)}});
                 }
+                if (op == "files") {
+                    std::lock_guard<std::mutex> lk(pool_mtx);
+                    std::string                 rerr;
+                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                    if (!mc) return err_json(rerr);
+                    std::vector<MmsFileEntry> entries;
+                    if (!mc->client->file_directory(entries, rerr, req.value("filter", std::string{}))) return err_json(rerr);
+                    json fl = json::array();
+                    for (const auto& e : entries) fl.push_back({{"name", e.name}, {"size", e.size}});
+                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"files", std::move(fl)}});
+                }
+                if (op == "upload") {
+                    std::lock_guard<std::mutex> lk(pool_mtx);
+                    std::string                 rerr;
+                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                    if (!mc) return err_json(rerr);
+                    std::string local  = req.value("local", std::string{});
+                    std::string remote = req.value("remote", std::string{});
+                    if (remote.empty()) remote = std::filesystem::path(local).filename().string();
+                    uint64_t bytes = 0;
+                    if (!mc->client->upload_file(local, remote, bytes, rerr)) return err_json(rerr);
+                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"remote", remote}, {"bytes", bytes}});
+                }
+                if (op == "download") {
+                    std::lock_guard<std::mutex> lk(pool_mtx);
+                    std::string                 rerr;
+                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                    if (!mc) return err_json(rerr);
+                    std::string remote = req.value("remote", std::string{});
+                    std::string local  = req.value("local", std::string{});
+                    if (local.empty()) {
+                        local = (std::filesystem::path(cfg.dir) / std::filesystem::path(remote).filename()).string();
+                    }
+                    uint64_t bytes = 0;
+                    if (!mc->client->download_file(remote, local, bytes, rerr)) return err_json(rerr);
+                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"remote", remote}, {"local", local}, {"bytes", bytes}});
+                }
+                if (op == "delete_file") {
+                    std::lock_guard<std::mutex> lk(pool_mtx);
+                    std::string                 rerr;
+                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                    if (!mc) return err_json(rerr);
+                    std::string remote = req.value("remote", std::string{});
+                    if (!mc->client->delete_file(remote, rerr)) return err_json(rerr);
+                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"deleted", remote}});
+                }
+                if (op == "get_file") {
+                    std::lock_guard<std::mutex> lk(pool_mtx);
+                    std::string                 raw_p = req.value("path", std::string{});
+                    std::string                 local = req.value("local", std::string{});
+                    auto [sel, clean_p] = split_var_selector(raw_p);
+                    std::string  rerr;
+                    ManagedConn* mc = resolve_conn(sel, default_id, rerr);
+                    if (!mc) return err_json(rerr);
+                    uint64_t bytes = 0;
+                    if (!mc->client->read_var_to_file(clean_p, local, bytes, rerr)) return err_json(rerr);
+                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"path", clean_p}, {"local", local}, {"bytes", bytes}});
+                }
 
                 return err_json("Operacao IPC desconhecida no client daemon: '" + op + "'");
             }

@@ -5,6 +5,8 @@
 #include "vmd_ast.hpp"
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 
 namespace erim::mms
 {
@@ -405,7 +407,7 @@ namespace erim::mms
 
         uint32_t inv = m_next_invoke.fetch_add(1);
         BerNode  resp;
-        if (!send_and_wait(inv, build_write_request(inv, {{std::string(path), ber_val}}), resp, err_out)) {
+        if (!send_and_wait(inv, build_write_request(inv, {{std::string(path), ber_val}}), resp, err_out, 30000)) {
             return false;
         }
         if (resp.children.size() < 2 || resp.children[1].children.empty()) {
@@ -455,6 +457,190 @@ namespace erim::mms
                 }
                 return false;
             }
+        }
+        return true;
+    }
+
+    bool MmsClient::file_directory(std::vector<MmsFileEntry>& out, std::string& err_out, std::string_view filter) {
+        out.clear();
+        uint32_t inv = m_next_invoke.fetch_add(1);
+        BerNode  resp;
+        if (!send_and_wait(inv, build_file_directory_request(inv, filter), resp, err_out, 15000)) return false;
+        if (resp.children.size() < 2) return true;
+        const auto& fdr = resp.children[1];
+        if (const auto* list = fdr.find_context(0)) {
+            for (const auto& entry : list->children) {
+                MmsFileEntry fe;
+                if (const auto* fn = entry.find_context(0)) {
+                    for (const auto& s : fn->children) fe.name += decode_string(s.value);
+                    if (fe.name.empty() && !fn->value.empty()) fe.name = decode_string(fn->value);
+                }
+                if (const auto* attrs = entry.find_context(1)) {
+                    if (const auto* sz = attrs->find_context(0)) decode_uint64(sz->value, fe.size);
+                    if (const auto* lm = attrs->find_context(1)) fe.last_modified = decode_string(lm->value);
+                }
+                if (!fe.name.empty()) out.push_back(std::move(fe));
+            }
+        }
+        return true;
+    }
+
+    bool MmsClient::download_file(
+        std::string_view   remote_name,
+        const std::string& local_path,
+        uint64_t&          bytes_out,
+        std::string&       err_out
+    ) {
+        bytes_out = 0;
+        // 1. FileOpen [72]
+        uint32_t inv_open = m_next_invoke.fetch_add(1);
+        BerNode  open_resp;
+        if (!send_and_wait(inv_open, build_file_open_request(inv_open, remote_name, 0), open_resp, err_out, 15000)) {
+            return false;
+        }
+        if (open_resp.children.size() < 2) {
+            err_out = "FileOpenResponse invalida";
+            return false;
+        }
+        int64_t frsm64 = 0;
+        if (const auto* fid = open_resp.children[1].find_context(0)) {
+            decode_int64(fid->value, frsm64);
+        }
+        int32_t frsm_id = static_cast<int32_t>(frsm64);
+
+        std::error_code ec;
+        auto            lp = std::filesystem::path(local_path);
+        if (lp.has_parent_path()) std::filesystem::create_directories(lp.parent_path(), ec);
+        std::ofstream fout(lp, std::ios::binary | std::ios::trunc);
+        if (!fout) {
+            uint32_t inv_c = m_next_invoke.fetch_add(1);
+            BerNode  ign;
+            std::string ierr;
+            send_and_wait(inv_c, build_file_close_request(inv_c, frsm_id), ign, ierr, 3000);
+            err_out = "Nao foi possivel criar arquivo local: " + local_path;
+            return false;
+        }
+
+        // 2. Loop FileRead [73] until moreFollows == false
+        bool ok = true;
+        while (true) {
+            uint32_t inv_r = m_next_invoke.fetch_add(1);
+            BerNode  rresp;
+            if (!send_and_wait(inv_r, build_file_read_request(inv_r, frsm_id), rresp, err_out, 30000)) {
+                ok = false;
+                break;
+            }
+            if (rresp.children.size() < 2) {
+                err_out = "FileReadResponse invalida";
+                ok      = false;
+                break;
+            }
+            const auto& frr = rresp.children[1];
+            if (const auto* fd = frr.find_context(0); fd && !fd->value.empty()) {
+                fout.write(reinterpret_cast<const char*>(fd->value.data()), static_cast<std::streamsize>(fd->value.size()));
+                bytes_out += fd->value.size();
+            }
+            bool more = true;
+            if (const auto* mf = frr.find_context(1)) decode_bool(mf->value, more);
+            if (!more) break;
+        }
+        fout.flush();
+        fout.close();
+
+        // 3. FileClose [74]
+        uint32_t    inv_c = m_next_invoke.fetch_add(1);
+        BerNode     cresp;
+        std::string cerr;
+        send_and_wait(inv_c, build_file_close_request(inv_c, frsm_id), cresp, cerr, 5000);
+        return ok;
+    }
+
+    bool MmsClient::upload_file(
+        const std::string& local_path,
+        std::string_view   remote_name,
+        uint64_t&          bytes_out,
+        std::string&       err_out
+    ) {
+        bytes_out = 0;
+        std::ifstream fin(local_path, std::ios::binary | std::ios::ate);
+        if (!fin) {
+            err_out = "Nao foi possivel abrir arquivo local: " + local_path;
+            return false;
+        }
+        uint64_t total_sz = static_cast<uint64_t>(fin.tellg());
+        fin.seekg(0, std::ios::beg);
+
+        constexpr size_t     kChunk = 65536u;
+        std::vector<uint8_t> buf(kChunk);
+        uint64_t             offset = 0;
+
+        do {
+            size_t to_read = (total_sz > offset) ? static_cast<size_t>(std::min<uint64_t>(kChunk, total_sz - offset)) : 0u;
+            if (to_read > 0) {
+                fin.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(to_read));
+                to_read = static_cast<size_t>(fin.gcount());
+            }
+            bool     more = (offset + to_read < total_sz);
+            uint32_t inv  = m_next_invoke.fetch_add(1);
+            BerNode  resp;
+            if (!send_and_wait(
+                    inv,
+                    build_obtain_file_chunk_request(inv, remote_name, offset, buf.data(), to_read, more),
+                    resp,
+                    err_out,
+                    30000
+                ))
+            {
+                return false;
+            }
+            offset += to_read;
+            bytes_out = offset;
+        } while (offset < total_sz);
+
+        return true;
+    }
+
+    bool MmsClient::delete_file(std::string_view remote_name, std::string& err_out) {
+        uint32_t inv = m_next_invoke.fetch_add(1);
+        BerNode  resp;
+        return send_and_wait(inv, build_file_delete_request(inv, remote_name), resp, err_out, 15000);
+    }
+
+    bool MmsClient::read_var_to_file(
+        std::string_view   var_path,
+        const std::string& local_path,
+        uint64_t&          bytes_out,
+        std::string&       err_out
+    ) {
+        bytes_out = 0;
+        uint32_t inv = m_next_invoke.fetch_add(1);
+        BerNode  resp;
+        if (!send_and_wait(inv, build_read_request(inv, {std::string(var_path)}), resp, err_out, 30000)) return false;
+        if (resp.children.size() < 2) {
+            err_out = "ReadResponse invalida";
+            return false;
+        }
+        const auto* lst = resp.children[1].find_context(1);
+        if (!lst || lst->children.empty()) {
+            err_out = "listOfAccessResult ausente";
+            return false;
+        }
+        const auto& item = lst->children[0];
+        if (item.cls == TagClass::Context && item.tag == 0) {
+            err_out = "Variavel '" + std::string(var_path) + "' nao encontrada no servidor";
+            return false;
+        }
+        std::error_code ec;
+        auto            lp = std::filesystem::path(local_path);
+        if (lp.has_parent_path()) std::filesystem::create_directories(lp.parent_path(), ec);
+        std::ofstream fout(lp, std::ios::binary | std::ios::trunc);
+        if (!fout) {
+            err_out = "Nao foi possivel criar arquivo local: " + local_path;
+            return false;
+        }
+        if (!item.value.empty()) {
+            fout.write(reinterpret_cast<const char*>(item.value.data()), static_cast<std::streamsize>(item.value.size()));
+            bytes_out = item.value.size();
         }
         return true;
     }

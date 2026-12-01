@@ -78,7 +78,7 @@ namespace erim::ipc
 
             std::thread([c, handler]() {
                 uint32_t req_len = 0;
-                if (read_exact(c, &req_len, sizeof(req_len)) && req_len <= 16u * 1024u * 1024u) {
+                if (read_exact(c, &req_len, sizeof(req_len)) && req_len <= 64u * 1024u * 1024u) {
                     std::string req(req_len, '\0');
                     if (req_len == 0 || read_exact(c, req.data(), req_len)) {
                         std::string resp    = handler(req);
@@ -143,7 +143,7 @@ namespace erim::ipc
                         && (req_len == 0 || write_exact(fd, request_json.data(), req_len));
         if (ok) {
             uint32_t res_len = 0;
-            ok               = read_exact(fd, &res_len, sizeof(res_len)) && res_len <= 16u * 1024u * 1024u;
+            ok               = read_exact(fd, &res_len, sizeof(res_len)) && res_len <= 64u * 1024u * 1024u;
             if (ok) {
                 response_out.resize(res_len);
                 if (res_len > 0) ok = read_exact(fd, response_out.data(), res_len);

@@ -7,8 +7,11 @@ Implementação nativa em **C++23** de **Servidor VMD e Cliente MMS (ISO 9506-1/
 ## Principais Recursos
 
 - **Protocolo MMS real sobre TCP / IPv4 + IPv6 + TLS (IEC 62351):**
-  - RFC 1006 TPKT → RFC 905 COTP Class 0 → ISO 8327 Session → ISO 8823 Presentation → ISO 8650 ACSE (`AARQ`/`AARE`) → ISO 9506-2 MMS (`Initiate`, `Conclude`, `Identify`, `GetNameList`, `GetVariableAccessAttributes`, `Read`, `Write`, `InformationReport`), com auto-detecção de MMS-sobre-COTP direto.
+  - RFC 1006 TPKT → RFC 905 COTP Class 0 (TPDU até 8192 B + segmentação `EOT`) → ISO 8327 Session → ISO 8823 Presentation → ISO 8650 ACSE (`AARQ`/`AARE`) → ISO 9506-2 MMS (`Initiate`, `Conclude`, `Identify`, `GetNameList`, `GetVariableAccessAttributes`, `Read`, `Write`, `InformationReport`, `FileDirectory`, `FileOpen`, `FileRead`, `FileClose`, `FileDelete`, `ObtainFile`).
   - TLS nativo via **Windows SChannel/CNG (RSA-2048 auto-assinado automático)** no Windows e **OpenSSL** no Linux/macOS.
+- **Transferência de Ficheiros Grandes (ISO 9506-2 & `OCTET STRING`):**
+  - **Streaming em blocos de 64 KB** (`--files`, `--upload`, `--download`, `--delete-file`) com uso constante de RAM, ideal para oscilografias COMTRADE e firmwares de múltiplos MB sobre TLS.
+  - **Escrita/leitura binária direta em `OCTET STRING`:** `--set=Var:@arquivo.bin` e `--save-var=Var=saida.bin` (tag BER `[9]`, segmentação COTP automática até 64 MB).
 - **AST VMD Dinâmica & ASN.1 BER Binário:**
   - Escalares ISO 9506 (`bool`, `int8/16/32/64`, `uint8/16/32/64`, `float`, `double`, `bitstring`, `octetstring`, `utf8string`, `visiblestring`, `ia5string`, `utctime`, `gentime`, `oid`, `null`).
   - **Estruturas aninhadas (`SEQUENCE`, tag BER `0xA2`)** e **Arrays (`SEQUENCE OF` / `array<T,N>`, tag BER `0xA1`)** com indexação por colchetes (`SE.Harmonics[2]`) e leitura/escrita composta em JSON (`{...}` / `[...]`) sobre IPC e sobre `WriteRequest` MMS binário.
@@ -53,7 +56,14 @@ erim-mms-cli -m client -d C:\despacho --set='#norte.SE.Harmonics:[1.5,2.5,3.5,4.
 erim-mms-cli -m client -d C:\despacho --set='#norte.SE.Harmonics[2]:9.25'
 erim-mms-cli -m client -d C:\despacho -g "#norte.SE.Harmonics,#norte.SE.Harmonics[2],#sul.SE.Meter.V" --json
 
-# 5. Exportar AST para .asn1 e encerrar daemons
+# 5. Transferência de ficheiros grandes (ISO 9506 File Transfer 64 KB streaming & OCTET STRING)
+erim-mms-cli -m client -d C:\despacho --upload="#sul:C:\dados\osc5mb.dat=comtrade/osc5mb.dat"
+erim-mms-cli -m client -d C:\despacho --files="#sul"
+erim-mms-cli -m client -d C:\despacho --download="#sul:comtrade/osc5mb.dat=C:\dados\out.dat"
+erim-mms-cli -m client -d C:\despacho --set="#norte.SE.Blob:@C:\dados\firmware.bin"
+erim-mms-cli -m client -d C:\despacho --save-var="#norte.SE.Blob=C:\dados\firmware_out.bin"
+
+# 6. Exportar AST para .asn1 e encerrar daemons
 erim-mms-cli -d C:\se_norte -e C:\se_norte\modelo.asn1
 erim-mms-cli -l
 erim-mms-cli -s all

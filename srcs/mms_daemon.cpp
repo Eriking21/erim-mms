@@ -10,6 +10,8 @@
 #include "tls_transport.hpp"
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -22,11 +24,49 @@ namespace erim::mms
     {
         using json = nlohmann::json;
 
+        std::filesystem::path files_root_for(const std::string& daemon_dir) {
+            std::filesystem::path base = daemon_dir.empty() ? std::filesystem::temp_directory_path() : std::filesystem::path(daemon_dir);
+            return base / "files";
+        }
+
+        bool resolve_safe_file(const std::filesystem::path& root, std::string_view rel, std::filesystem::path& out) {
+            if (rel.empty() || rel.size() > 512) return false;
+            std::string s(rel);
+            std::replace(s.begin(), s.end(), '\\', '/');
+            while (!s.empty() && s.front() == '/') s.erase(s.begin());
+            if (s.empty() || s.find(':') != std::string::npos) return false;
+            std::filesystem::path p(s);
+            for (const auto& part : p) {
+                if (part == ".." || part == ".") return false;
+            }
+            out = root / p;
+            return true;
+        }
+
+        std::string extract_mms_filename(const erim::ber::BerNode& fn_node) {
+            std::string out;
+            if (!fn_node.children.empty()) {
+                for (const auto& c : fn_node.children) {
+                    out += erim::ber::decode_string(c.value);
+                }
+            }
+            else if (!fn_node.value.empty()) {
+                out = erim::ber::decode_string(fn_node.value);
+            }
+            return out;
+        }
+
         struct ReportSubscription {
             std::string path;
             uint32_t    buf_tm_ms{100};
             uint64_t    last_sent_version{0};
             uint64_t    last_sent_ms{0};
+        };
+
+        struct OpenFileHandle {
+            std::unique_ptr<std::ifstream> stream;
+            uint64_t                       total_size{0};
+            uint64_t                       pos{0};
         };
 
         struct ClientSession {
@@ -37,6 +77,8 @@ namespace erim::mms
             std::mutex                              sub_mtx;
             std::map<std::string, ReportSubscription> subs;
             std::map<std::string, uint32_t>         pending_buf_tm; // written via <path>$RP$BufTm before RptEna=true
+            int32_t                                 next_frsm_id{1};
+            std::map<int32_t, OpenFileHandle>       open_files;
         };
 
         std::string handle_ipc_json(
@@ -167,6 +209,19 @@ namespace erim::mms
                     size_t limit = req.value("limit", size_t{50});
                     return ok_json({{"lines", erim::log::read_recent_lines(limit)}});
                 }
+                if (op == "files") {
+                    auto froot = files_root_for(cfg.dir);
+                    json flist = json::array();
+                    std::error_code ec;
+                    if (std::filesystem::exists(froot, ec)) {
+                        for (const auto& de : std::filesystem::recursive_directory_iterator(froot, ec)) {
+                            if (!de.is_regular_file(ec)) continue;
+                            auto rel = std::filesystem::relative(de.path(), froot, ec).generic_string();
+                            flist.push_back({{"name", rel}, {"size", de.file_size(ec)}});
+                        }
+                    }
+                    return ok_json({{"dir", froot.string()}, {"files", std::move(flist)}});
+                }
                 return err_json("Operacao IPC desconhecida: '" + op + "'");
             }
             catch (const std::exception& ex) {
@@ -177,6 +232,7 @@ namespace erim::mms
         void handle_mms_client(
             std::shared_ptr<ClientSession> session,
             uint16_t                       port,
+            const std::string&             daemon_dir,
             VmdStore&                      vmd,
             const std::atomic<bool>&       stop_flag
         ) {
@@ -239,7 +295,7 @@ namespace erim::mms
 
                     // Identify [82]
                     if (svc.tag == 82) {
-                        session->conn->send_mms_pdu(build_identify_response(inv, "erimCompany", "erim-mms", "1.0.0"));
+                        session->conn->send_mms_pdu(build_identify_response(inv, "erimCompany", "erim-mms", "1.1.0"));
                     }
                     // GetNameList [1]
                     else if (svc.tag == 1) {
@@ -399,6 +455,135 @@ namespace erim::mms
                             }
                         }
                         session->conn->send_mms_pdu(build_write_response(inv, write_results));
+                    }
+                    // FileDirectory [77]
+                    else if (svc.tag == 77) {
+                        auto froot = files_root_for(daemon_dir);
+                        std::string filter;
+                        if (const auto* fspec = svc.find_context(0)) filter = extract_mms_filename(*fspec);
+                        std::vector<MmsFileEntry> entries;
+                        std::error_code           ec;
+                        if (std::filesystem::exists(froot, ec)) {
+                            for (const auto& de : std::filesystem::recursive_directory_iterator(froot, ec)) {
+                                if (!de.is_regular_file(ec)) continue;
+                                std::string rel = std::filesystem::relative(de.path(), froot, ec).generic_string();
+                                if (!filter.empty() && rel.find(filter) == std::string::npos) continue;
+                                entries.push_back({rel, static_cast<uint64_t>(de.file_size(ec)), ""});
+                            }
+                        }
+                        session->conn->send_mms_pdu(build_file_directory_response(inv, entries, false));
+                    }
+                    // FileOpen [72]
+                    else if (svc.tag == 72) {
+                        std::string fname;
+                        uint64_t    init_pos = 0;
+                        if (const auto* fn = svc.find_context(0)) fname = extract_mms_filename(*fn);
+                        if (const auto* ip = svc.find_context(1)) decode_uint64(ip->value, init_pos);
+
+                        std::filesystem::path fpath;
+                        auto                  froot = files_root_for(daemon_dir);
+                        std::error_code       ec;
+                        if (!resolve_safe_file(froot, fname, fpath) || !std::filesystem::is_regular_file(fpath, ec)) {
+                            session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 7, "File non-existent: " + fname));
+                        }
+                        else {
+                            auto ifs = std::make_unique<std::ifstream>(fpath, std::ios::binary);
+                            if (!ifs || !(*ifs)) {
+                                session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 2, "File access denied"));
+                            }
+                            else {
+                                uint64_t fsz = static_cast<uint64_t>(std::filesystem::file_size(fpath, ec));
+                                if (init_pos > fsz) init_pos = fsz;
+                                ifs->seekg(static_cast<std::streamoff>(init_pos), std::ios::beg);
+                                int32_t fid               = session->next_frsm_id++;
+                                session->open_files[fid]  = OpenFileHandle{std::move(ifs), fsz, init_pos};
+                                erim::log::append_event(port, "FILE", session->peer + " OPEN " + fname + " (" + std::to_string(fsz) + " B)");
+                                session->conn->send_mms_pdu(build_file_open_response(inv, fid, fsz));
+                            }
+                        }
+                    }
+                    // FileRead [73] (streams 64KB chunks)
+                    else if (svc.tag == 73) {
+                        int64_t fid64 = 0;
+                        decode_int64(svc.value, fid64);
+                        auto it = session->open_files.find(static_cast<int32_t>(fid64));
+                        if (it == session->open_files.end() || !it->second.stream) {
+                            session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 7, "Invalid frsmID"));
+                        }
+                        else {
+                            constexpr size_t     kChunk = 65536u;
+                            std::vector<uint8_t> buf(kChunk);
+                            it->second.stream->read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(kChunk));
+                            size_t got = static_cast<size_t>(it->second.stream->gcount());
+                            it->second.pos += got;
+                            bool more = (it->second.pos < it->second.total_size) && (got > 0);
+                            session->conn->send_mms_pdu(build_file_read_response(inv, buf.data(), got, more));
+                        }
+                    }
+                    // FileClose [74]
+                    else if (svc.tag == 74) {
+                        int64_t fid64 = 0;
+                        decode_int64(svc.value, fid64);
+                        session->open_files.erase(static_cast<int32_t>(fid64));
+                        session->conn->send_mms_pdu(build_file_close_response(inv));
+                    }
+                    // FileDelete [76]
+                    else if (svc.tag == 76) {
+                        std::string           fname = extract_mms_filename(svc);
+                        std::filesystem::path fpath;
+                        auto                  froot = files_root_for(daemon_dir);
+                        std::error_code       ec;
+                        if (!resolve_safe_file(froot, fname, fpath) || !std::filesystem::remove(fpath, ec)) {
+                            session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 7, "Cannot delete file: " + fname));
+                        }
+                        else {
+                            erim::log::append_event(port, "FILE", session->peer + " DELETE " + fname);
+                            session->conn->send_mms_pdu(build_file_delete_response(inv));
+                        }
+                    }
+                    // ObtainFile [46] (Chunked Upload Client -> Server)
+                    else if (svc.tag == 46) {
+                        std::string fname;
+                        uint64_t    offset = 0;
+                        bool        more   = false;
+                        const BerNode* data_node = svc.find_context(3);
+                        if (const auto* fn = svc.find_context(1)) fname = extract_mms_filename(*fn);
+                        if (const auto* of = svc.find_context(2)) decode_uint64(of->value, offset);
+                        if (const auto* mf = svc.find_context(4)) decode_bool(mf->value, more);
+
+                        std::filesystem::path fpath;
+                        auto                  froot = files_root_for(daemon_dir);
+                        std::error_code       ec;
+                        if (!resolve_safe_file(froot, fname, fpath) || !data_node) {
+                            session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 1, "Invalid destination file path"));
+                        }
+                        else {
+                            std::filesystem::create_directories(fpath.parent_path(), ec);
+                            std::ios::openmode mode = std::ios::binary | std::ios::out;
+                            if (offset == 0) mode |= std::ios::trunc;
+                            else mode |= std::ios::in;
+
+                            std::fstream fs(fpath, mode);
+                            if (!fs) {
+                                session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 2, "Failed to open destination file"));
+                            }
+                            else {
+                                fs.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
+                                if (!data_node->value.empty()) {
+                                    fs.write(reinterpret_cast<const char*>(data_node->value.data()),
+                                             static_cast<std::streamsize>(data_node->value.size()));
+                                }
+                                fs.flush();
+                                if (!more) {
+                                    erim::log::append_event(
+                                        port, "FILE",
+                                        session->peer + " UPLOAD COMPLETE " + fname + " ("
+                                            + std::to_string(offset + data_node->value.size()) + " B)"
+                                    );
+                                }
+                                session->conn->send_mms_pdu(build_obtain_file_response(inv));
+                            }
+                        }
                     }
                     else {
                         session->conn->send_mms_pdu(build_confirmed_error(inv, 1, 0, "Service not supported"));
@@ -590,8 +775,8 @@ namespace erim::mms
             }
             client_count.fetch_add(1);
 
-            std::thread([sess, port = cfg.port, &vmd, &stop_flag, &client_count]() {
-                handle_mms_client(sess, port, vmd, stop_flag);
+            std::thread([sess, port = cfg.port, ddir = cfg.dir, &vmd, &stop_flag, &client_count]() {
+                handle_mms_client(sess, port, ddir, vmd, stop_flag);
                 client_count.fetch_sub(1);
             }).detach();
         }

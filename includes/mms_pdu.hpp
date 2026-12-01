@@ -62,4 +62,38 @@ namespace erim::mms
         const erim::ber::BerNode&                                 unconfirmed_pdu,
         std::vector<std::pair<std::string, erim::ber::BerNode>>&  items_out
     );
+
+    // ISO 9506-2 File Transfer Services (FileDirectory [77], FileOpen [72], FileRead [73],
+    // FileClose [74], FileDelete [76], ObtainFile/Chunked Upload [46])
+    struct MmsFileEntry {
+        std::string name;
+        uint64_t    size{0};
+        std::string last_modified;
+    };
+
+    std::vector<uint8_t> build_file_directory_request(uint32_t invoke_id, std::string_view spec = {});
+    std::vector<uint8_t> build_file_directory_response(uint32_t invoke_id, const std::vector<MmsFileEntry>& entries, bool more_follows = false);
+
+    std::vector<uint8_t> build_file_open_request(uint32_t invoke_id, std::string_view file_name, uint32_t initial_pos = 0);
+    std::vector<uint8_t> build_file_open_response(uint32_t invoke_id, int32_t frsm_id, uint64_t file_size, std::string_view last_modified = {});
+
+    std::vector<uint8_t> build_file_read_request(uint32_t invoke_id, int32_t frsm_id);
+    std::vector<uint8_t> build_file_read_response(uint32_t invoke_id, const uint8_t* data, size_t len, bool more_follows);
+
+    std::vector<uint8_t> build_file_close_request(uint32_t invoke_id, int32_t frsm_id);
+    std::vector<uint8_t> build_file_close_response(uint32_t invoke_id);
+
+    std::vector<uint8_t> build_file_delete_request(uint32_t invoke_id, std::string_view file_name);
+    std::vector<uint8_t> build_file_delete_response(uint32_t invoke_id);
+
+    // Chunked File Upload via ObtainFile [46] (streams arbitrary multi-MB files in 64KB blocks!)
+    std::vector<uint8_t> build_obtain_file_chunk_request(
+        uint32_t         invoke_id,
+        std::string_view remote_name,
+        uint64_t         offset,
+        const uint8_t*   data,
+        size_t           len,
+        bool             more_follows
+    );
+    std::vector<uint8_t> build_obtain_file_response(uint32_t invoke_id);
 } // namespace erim::mms

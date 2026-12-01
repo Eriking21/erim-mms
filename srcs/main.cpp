@@ -850,6 +850,99 @@ namespace
             }
             return true;
         }
+        auto split_file_ref = [](std::string_view spec) -> std::pair<std::string, std::string> {
+            std::string s = trim(spec);
+            if (!s.empty() && s[0] == '#') {
+                auto colon = s.find(':');
+                if (colon != std::string::npos) {
+                    return {s.substr(0, colon), trim(s.substr(colon + 1))};
+                }
+            }
+            return {{}, s};
+        };
+        if (head == "files") {
+            if (!ipc_call(ipc_id, {{"op", "files"}, {"ref", arg}, {"default_id", active_conn_id}}, resp, err)) {
+                std::cerr << "[ERRO] " << err << "\n";
+                return false;
+            }
+            if (as_json) std::cout << resp.dump(2) << "\n";
+            else {
+                if (resp["files"].empty()) std::cout << "  (nenhum ficheiro no servidor)\n";
+                for (const auto& f : resp["files"]) {
+                    std::cout << "  " << f.value("name", "") << " (" << f.value("size", uint64_t{0}) << " bytes)\n";
+                }
+            }
+            return true;
+        }
+        if (head == "upload") {
+            auto [ref, rest] = split_file_ref(arg);
+            std::string local = rest;
+            std::string remote;
+            auto eq = rest.find('=');
+            if (eq != std::string::npos) {
+                local  = trim(rest.substr(0, eq));
+                remote = trim(rest.substr(eq + 1));
+            }
+            if (local.empty()) { std::cerr << "[ERRO] Uso: upload [#ref:]<local>[=<remoto>]\n"; return false; }
+            if (!ipc_call(ipc_id, {{"op", "upload"}, {"ref", ref}, {"local", local}, {"remote", remote}, {"default_id", active_conn_id}}, resp, err)) {
+                std::cerr << "[ERRO] " << err << "\n";
+                return false;
+            }
+            if (as_json) std::cout << resp.dump(2) << "\n";
+            else {
+                std::cout << "[OK] UPLOAD #" << resp.value("id", 0) << " -> " << resp.value("remote", "")
+                          << " (" << resp.value("bytes", uint64_t{0}) << " bytes)\n";
+            }
+            return true;
+        }
+        if (head == "download") {
+            auto [ref, rest] = split_file_ref(arg);
+            std::string remote = rest;
+            std::string local;
+            auto eq = rest.find('=');
+            if (eq != std::string::npos) {
+                remote = trim(rest.substr(0, eq));
+                local  = trim(rest.substr(eq + 1));
+            }
+            if (remote.empty()) { std::cerr << "[ERRO] Uso: download [#ref:]<remoto>[=<local>]\n"; return false; }
+            if (!ipc_call(ipc_id, {{"op", "download"}, {"ref", ref}, {"remote", remote}, {"local", local}, {"default_id", active_conn_id}}, resp, err)) {
+                std::cerr << "[ERRO] " << err << "\n";
+                return false;
+            }
+            if (as_json) std::cout << resp.dump(2) << "\n";
+            else {
+                std::cout << "[OK] DOWNLOAD #" << resp.value("id", 0) << " " << resp.value("remote", "")
+                          << " -> " << resp.value("local", "") << " (" << resp.value("bytes", uint64_t{0}) << " bytes)\n";
+            }
+            return true;
+        }
+        if (head == "delete-file") {
+            auto [ref, remote] = split_file_ref(arg);
+            if (remote.empty()) { std::cerr << "[ERRO] Uso: delete-file [#ref:]<remoto>\n"; return false; }
+            if (!ipc_call(ipc_id, {{"op", "delete_file"}, {"ref", ref}, {"remote", remote}, {"default_id", active_conn_id}}, resp, err)) {
+                std::cerr << "[ERRO] " << err << "\n";
+                return false;
+            }
+            if (as_json) std::cout << resp.dump(2) << "\n";
+            else std::cout << "[OK] DELETE-FILE #" << resp.value("id", 0) << " " << resp.value("deleted", "") << "\n";
+            return true;
+        }
+        if (head == "save-var") {
+            auto eq = arg.find('=');
+            if (eq == std::string::npos) { std::cerr << "[ERRO] Uso: save-var [#ref.]<var>=<local>\n"; return false; }
+            std::string vpath = trim(arg.substr(0, eq));
+            std::string local = trim(arg.substr(eq + 1));
+            if (!ipc_call(ipc_id, {{"op", "get_file"}, {"path", vpath}, {"local", local}, {"default_id", active_conn_id}}, resp, err)) {
+                std::cerr << "[ERRO] " << err << "\n";
+                return false;
+            }
+            if (as_json) std::cout << resp.dump(2) << "\n";
+            else {
+                std::cout << "[OK] SAVE-VAR " << vpath << " -> " << resp.value("local", "")
+                          << " (" << resp.value("bytes", uint64_t{0}) << " bytes)\n";
+            }
+            return true;
+        }
 
         std::cerr << "[ERRO] Comando desconhecido: '" << head << "' (digite 'help')\n";
         return false;
@@ -931,7 +1024,9 @@ namespace
         }
 
         bool has_action = opts.show_connections || !opts.gets.empty() || !opts.sets.empty()
-                       || !opts.reports.empty() || !opts.cmd_line.empty() || opts.show_logs;
+                       || !opts.reports.empty() || !opts.cmd_line.empty() || opts.show_logs
+                       || opts.list_files || !opts.uploads.empty() || !opts.downloads.empty()
+                       || !opts.delete_files.empty() || !opts.save_vars.empty();
 
         if (has_action) {
             if (opts.show_connections) {
@@ -952,6 +1047,22 @@ namespace
                     spec += opts.gets[i];
                 }
                 ok &= exec_client_ipc_cmd(ipc_id, "get " + spec, opts.json_output, opts.tls, active_conn_id, exit_repl);
+            }
+            for (const auto& sv : opts.save_vars) {
+                ok &= exec_client_ipc_cmd(ipc_id, "save-var " + sv, opts.json_output, opts.tls, active_conn_id, exit_repl);
+            }
+            for (const auto& up : opts.uploads) {
+                ok &= exec_client_ipc_cmd(ipc_id, "upload " + up, opts.json_output, opts.tls, active_conn_id, exit_repl);
+            }
+            for (const auto& dn : opts.downloads) {
+                ok &= exec_client_ipc_cmd(ipc_id, "download " + dn, opts.json_output, opts.tls, active_conn_id, exit_repl);
+            }
+            for (const auto& df : opts.delete_files) {
+                ok &= exec_client_ipc_cmd(ipc_id, "delete-file " + df, opts.json_output, opts.tls, active_conn_id, exit_repl);
+            }
+            if (opts.list_files) {
+                ok &= exec_client_ipc_cmd(ipc_id, opts.list_files_ref.empty() ? "files" : ("files " + opts.list_files_ref),
+                                          opts.json_output, opts.tls, active_conn_id, exit_repl);
             }
             if (!opts.reports.empty()) {
                 std::string spec;

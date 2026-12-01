@@ -52,6 +52,12 @@ namespace erim::mms
             svcs[4]  = true; // read
             svcs[5]  = true; // write
             svcs[6]  = true; // getVariableAccessAttributes
+            svcs[46] = true; // obtainFile
+            svcs[72] = true; // fileOpen
+            svcs[73] = true; // fileRead
+            svcs[74] = true; // fileClose
+            svcs[76] = true; // fileDelete
+            svcs[77] = true; // fileDirectory
             svcs[79] = true; // informationReport
             svcs[82] = true; // conclude
             append_bitstring(detail, svcs, TagClass::Context, 2);
@@ -309,5 +315,137 @@ namespace erim::mms
             items_out.push_back({std::move(nm), list_res->children[i]});
         }
         return true;
+    }
+
+    // ==================== ISO 9506-2 File Transfer PDUs ====================
+    std::vector<uint8_t> build_file_directory_request(uint32_t invoke_id, std::string_view spec) {
+        std::vector<uint8_t> req;
+        if (!spec.empty()) {
+            std::vector<uint8_t> fn;
+            append_string(fn, spec, TagClass::Universal, UniversalTag::VisibleString);
+            append_tlv(req, TagClass::Context, true, 0, fn); // fileSpecification [0] IMPLICIT FileName
+        }
+        return wrap_confirmed(0, invoke_id, 77, true, req);
+    }
+
+    std::vector<uint8_t> build_file_directory_response(
+        uint32_t                         invoke_id,
+        const std::vector<MmsFileEntry>& entries,
+        bool                             more_follows
+    ) {
+        std::vector<uint8_t> list_entries;
+        for (const auto& e : entries) {
+            std::vector<uint8_t> fn;
+            append_string(fn, e.name, TagClass::Universal, UniversalTag::VisibleString);
+
+            std::vector<uint8_t> attrs;
+            append_uint(attrs, e.size, TagClass::Context, 0); // sizeOfFile [0] Unsigned32/64
+            if (!e.last_modified.empty()) {
+                append_string(attrs, e.last_modified, TagClass::Context, 1); // lastModified [1] GeneralizedTime
+            }
+
+            std::vector<uint8_t> entry_body;
+            append_tlv(entry_body, TagClass::Context, true, 0, fn);
+            append_tlv(entry_body, TagClass::Context, true, 1, attrs);
+            append_tlv(list_entries, TagClass::Universal, true, UniversalTag::Sequence, entry_body);
+        }
+
+        std::vector<uint8_t> resp;
+        append_tlv(resp, TagClass::Context, true, 0, list_entries); // listOfDirectoryEntry [0]
+        append_bool(resp, more_follows, TagClass::Context, 1);      // moreFollows [1]
+        return wrap_confirmed(1, invoke_id, 77, true, resp);
+    }
+
+    std::vector<uint8_t> build_file_open_request(uint32_t invoke_id, std::string_view file_name, uint32_t initial_pos) {
+        std::vector<uint8_t> fn;
+        append_string(fn, file_name, TagClass::Universal, UniversalTag::VisibleString);
+        std::vector<uint8_t> req;
+        append_tlv(req, TagClass::Context, true, 0, fn);       // fileName [0] IMPLICIT FileName
+        append_uint(req, initial_pos, TagClass::Context, 1);   // initialPosition [1] IMPLICIT Unsigned32
+        return wrap_confirmed(0, invoke_id, 72, true, req);
+    }
+
+    std::vector<uint8_t> build_file_open_response(
+        uint32_t         invoke_id,
+        int32_t          frsm_id,
+        uint64_t         file_size,
+        std::string_view last_modified
+    ) {
+        std::vector<uint8_t> attrs;
+        append_uint(attrs, file_size, TagClass::Context, 0);
+        if (!last_modified.empty()) {
+            append_string(attrs, last_modified, TagClass::Context, 1);
+        }
+        std::vector<uint8_t> resp;
+        append_int(resp, frsm_id, TagClass::Context, 0);        // frsmID [0] IMPLICIT Integer32
+        append_tlv(resp, TagClass::Context, true, 1, attrs);    // fileAttributes [1]
+        return wrap_confirmed(1, invoke_id, 72, true, resp);
+    }
+
+    std::vector<uint8_t> build_file_read_request(uint32_t invoke_id, int32_t frsm_id) {
+        std::vector<uint8_t> body;
+        append_uint(body, invoke_id);
+        append_int(body, frsm_id, TagClass::Context, 73); // fileRead [73] IMPLICIT Integer32
+        std::vector<uint8_t> pdu;
+        append_tlv(pdu, TagClass::Context, true, 0, body);
+        return pdu;
+    }
+
+    std::vector<uint8_t> build_file_read_response(
+        uint32_t       invoke_id,
+        const uint8_t* data,
+        size_t         len,
+        bool           more_follows
+    ) {
+        std::vector<uint8_t> resp;
+        append_tlv(resp, TagClass::Context, false, 0, data, len); // fileData [0] IMPLICIT OCTET STRING
+        append_bool(resp, more_follows, TagClass::Context, 1);    // moreFollows [1] IMPLICIT BOOLEAN
+        return wrap_confirmed(1, invoke_id, 73, true, resp);
+    }
+
+    std::vector<uint8_t> build_file_close_request(uint32_t invoke_id, int32_t frsm_id) {
+        std::vector<uint8_t> body;
+        append_uint(body, invoke_id);
+        append_int(body, frsm_id, TagClass::Context, 74); // fileClose [74] IMPLICIT Integer32
+        std::vector<uint8_t> pdu;
+        append_tlv(pdu, TagClass::Context, true, 0, body);
+        return pdu;
+    }
+
+    std::vector<uint8_t> build_file_close_response(uint32_t invoke_id) {
+        return wrap_confirmed(1, invoke_id, 74, false, {});
+    }
+
+    std::vector<uint8_t> build_file_delete_request(uint32_t invoke_id, std::string_view file_name) {
+        std::vector<uint8_t> fn;
+        append_string(fn, file_name, TagClass::Universal, UniversalTag::VisibleString);
+        return wrap_confirmed(0, invoke_id, 76, true, fn);
+    }
+
+    std::vector<uint8_t> build_file_delete_response(uint32_t invoke_id) {
+        return wrap_confirmed(1, invoke_id, 76, false, {});
+    }
+
+    std::vector<uint8_t> build_obtain_file_chunk_request(
+        uint32_t         invoke_id,
+        std::string_view remote_name,
+        uint64_t         offset,
+        const uint8_t*   data,
+        size_t           len,
+        bool             more_follows
+    ) {
+        std::vector<uint8_t> fn;
+        append_string(fn, remote_name, TagClass::Universal, UniversalTag::VisibleString);
+
+        std::vector<uint8_t> req;
+        append_tlv(req, TagClass::Context, true, 1, fn);           // destinationFile [1] FileName
+        append_uint(req, offset, TagClass::Context, 2);            // offset [2] Unsigned64
+        append_tlv(req, TagClass::Context, false, 3, data, len);   // fileData [3] OCTET STRING
+        append_bool(req, more_follows, TagClass::Context, 4);      // moreFollows [4] BOOLEAN
+        return wrap_confirmed(0, invoke_id, 46, true, req);
+    }
+
+    std::vector<uint8_t> build_obtain_file_response(uint32_t invoke_id) {
+        return wrap_confirmed(1, invoke_id, 46, false, {});
     }
 } // namespace erim::mms

@@ -134,7 +134,7 @@ namespace erim::mms
             if (li < 2 || static_cast<size_t>(li) + 1 > tpdu.size()) return false;
             uint8_t eot = tpdu[2];
             tsdu_out.insert(tsdu_out.end(), tpdu.begin() + static_cast<ptrdiff_t>(li + 1), tpdu.end());
-            if (tsdu_out.size() > 4u * 1024u * 1024u) return false;
+            if (tsdu_out.size() > 64u * 1024u * 1024u) return false;
             if ((eot & 0x80u) != 0) return true;
         }
     }
@@ -426,7 +426,7 @@ namespace erim::mms
             0x00, 0x00,  // Dst ref
             0x00, 0x01,  // Src ref
             0x00,        // Class 0
-            0xC0, 0x01, 0x0A,       // TPDU size = 2^10 = 1024
+            0xC0, 0x01, 0x0D,       // TPDU size = 2^13 = 8192 (RFC 905 max)
             0xC1, 0x02, 0x00, 0x01, // Calling TSAP
             0xC2, 0x02, 0x00, 0x01  // Called TSAP
         };
@@ -495,7 +495,7 @@ namespace erim::mms
             uint8_t plen  = cr[pos++];
             if (pos + plen > cr.size()) break;
             if (pcode == 0xC0 && plen == 1 && cr[pos] >= 7 && cr[pos] <= 14) {
-                tpdu_exp   = std::min<uint8_t>(cr[pos], 0x0C);
+                tpdu_exp   = std::min<uint8_t>(cr[pos], 0x0D);
                 m_max_tpdu = 1u << tpdu_exp;
             }
             else if (pcode == 0xC1) {

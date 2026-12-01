@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ber.hpp"
+#include "mms_pdu.hpp"
 #include "mms_transport.hpp"
 
 #include <atomic>
@@ -49,6 +50,15 @@ namespace erim::mms
         // Configure on-change report on server via MMS WriteRequest ($RP$BufTm / $RP$RptEna):
         // stop=true -> RptEna=false; stop=false -> optional BufTm (if buf_tm_ms >= 2) + RptEna=true
         bool configure_report(std::string_view path, bool stop, uint32_t buf_tm_ms, std::string& err_out);
+
+        // ISO 9506-2 File Transfer Services (streaming 64KB chunks, arbitrary file sizes)
+        bool file_directory(std::vector<MmsFileEntry>& out, std::string& err_out, std::string_view filter = {});
+        bool download_file(std::string_view remote_name, const std::string& local_path, uint64_t& bytes_out, std::string& err_out);
+        bool upload_file(const std::string& local_path, std::string_view remote_name, uint64_t& bytes_out, std::string& err_out);
+        bool delete_file(std::string_view remote_name, std::string& err_out);
+
+        // Read a remote OCTET STRING (or scalar) variable and write raw binary bytes directly to local_path
+        bool read_var_to_file(std::string_view var_path, const std::string& local_path, uint64_t& bytes_out, std::string& err_out);
 
        private:
         std::unique_ptr<MmsConnection>            m_conn;

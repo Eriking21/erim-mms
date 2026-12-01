@@ -47,6 +47,14 @@ namespace erim::cli
         std::vector<std::pair<std::string, std::string>>  sets;          // --set=
         std::vector<ReportRequestSpec>                    reports;       // --report=
 
+        // ISO 9506-2 File Transfer & binary OCTET STRING file save
+        bool                     list_files{false};     // --files[=#ref]
+        std::string              list_files_ref;
+        std::vector<std::string> uploads;               // --upload=[#ref:]<local>[=<remote>]
+        std::vector<std::string> downloads;             // --download=[#ref:]<remote>[=<local>]
+        std::vector<std::string> delete_files;          // --delete-file=[#ref:]<remote>
+        std::vector<std::string> save_vars;             // --save-var=<[#ref.]var>=<local>
+
         // Management commands
         bool        show_help{false};
         bool        list_daemons{false};

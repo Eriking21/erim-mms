@@ -87,6 +87,8 @@ namespace erim::gui
             kIdCliListConns   = 311,
             kIdCliBtnIdentify = 312,
             kIdCliBtnListVars = 313,
+            kIdCliBtnUpload   = 323,
+            kIdCliBtnDownload = 324,
             kIdCliListVars    = 314,
             kIdCliEditPath    = 315,
             kIdCliEditValue   = 316,
@@ -374,7 +376,7 @@ namespace erim::gui
             HBRUSH    br_input{nullptr};
 
             int         active_tab{0}; // 0 = Server, 1 = Client
-            std::string status_text{"Pronto — erim-mms v1.0.0 (ISO 9506 / IEC 61850-8-1)"};
+            std::string status_text{"Pronto — erim-mms v1.1.0 (ISO 9506 / IEC 61850-8-1 + File Transfer)"};
             COLORREF    status_color{kColEmerald};
             bool        tray_added{false};
 
@@ -399,7 +401,7 @@ namespace erim::gui
             HWND cli_combo{nullptr}, cli_stop{nullptr}, cli_open{nullptr};
             HWND cli_target{nullptr}, cli_tls{nullptr}, cli_conn{nullptr}, cli_disconn{nullptr};
             HWND cli_list_conns{nullptr};
-            HWND cli_identify{nullptr}, cli_list_btn{nullptr};
+            HWND cli_identify{nullptr}, cli_list_btn{nullptr}, cli_upload{nullptr}, cli_download{nullptr};
             HWND cli_list_vars{nullptr};
             HWND cli_path{nullptr}, cli_val{nullptr}, cli_buftm{nullptr};
             HWND cli_get{nullptr}, cli_set{nullptr}, cli_sub{nullptr}, cli_unsub{nullptr};
@@ -602,6 +604,8 @@ namespace erim::gui
                 int cc2Y = 306;
                 int repH = 128;
                 int cc2H = max(180, (H - 36 - repH - 12) - cc2Y);
+                MoveWindow(cli_upload,   innerR - 538, cc2Y + 8, 124, 26, TRUE);
+                MoveWindow(cli_download, innerR - 408, cc2Y + 8, 124, 26, TRUE);
                 MoveWindow(cli_identify, innerR - 278, cc2Y + 8, 118, 26, TRUE);
                 MoveWindow(cli_list_btn, innerR - 154, cc2Y + 8, 154, 26, TRUE);
 
@@ -1050,12 +1054,12 @@ namespace erim::gui
                     set_status("Destino invalido: " + err, true);
                     return;
                 }
-                json targets = json::array();
+                json urls = json::array();
                 for (const auto& t : parsed) {
-                    targets.push_back({{"host", t.host}, {"port", t.port}, {"tls", t.tls}, {"alias", t.alias}});
+                    urls.push_back({{"host", t.host}, {"port", t.port}, {"tls", t.tls}, {"alias", t.alias}});
                 }
                 json resp;
-                if (!erim::mms::ipc_call(selected_client_ipc, {{"op", "connect"}, {"targets", std::move(targets)}}, resp, err)) {
+                if (!erim::mms::ipc_call(selected_client_ipc, {{"op", "connect"}, {"urls", std::move(urls)}}, resp, err)) {
                     set_status("Falha ao conectar: " + err, true);
                     return;
                 }
@@ -1067,34 +1071,32 @@ namespace erim::gui
                 if (selected_client_ipc.empty()) return;
                 std::string sel = selected_conn_selector();
                 if (sel.empty()) { set_status("Selecione uma conexao na tabela para desconectar.", true); return; }
-                if (!sel.empty() && sel[0] == '#') sel.erase(0, 1);
                 json        resp;
                 std::string err;
-                if (!erim::mms::ipc_call(selected_client_ipc, {{"op", "disconnect"}, {"target", sel}}, resp, err)) {
+                if (!erim::mms::ipc_call(selected_client_ipc, {{"op", "disconnect"}, {"ref", sel}}, resp, err)) {
                     set_status("Erro ao desconectar: " + err, true);
                     return;
                 }
-                set_status("Desconectado de #" + sel);
+                set_status("Desconectado de " + sel);
                 refresh_client_conns();
             }
 
             void on_client_identify() {
                 if (selected_client_ipc.empty()) return;
                 std::string sel = selected_conn_selector();
-                json        req = {{"op", "identify"}};
-                if (!sel.empty()) req["target"] = sel.substr(1);
+                json        req = {{"op", "identify"}, {"ref", sel}};
                 json        resp;
                 std::string err;
                 if (!erim::mms::ipc_call(selected_client_ipc, req, resp, err)) {
                     set_status("Identify falhou: " + err, true);
                     return;
                 }
-                std::string msg = "Identify: ";
-                for (const auto& r : resp.value("results", json::array())) {
-                    msg += "[" + r.value("alias", std::string{"#" + std::to_string(r.value("id", 0))}) + "] "
-                         + r.value("vendor", std::string{}) + " / " + r.value("model", std::string{})
-                         + " v" + r.value("revision", std::string{}) + "   ";
-                }
+                std::string al  = resp.value("alias", std::string{});
+                std::string msg = "Identify [#" + std::to_string(resp.value("id", 0))
+                                + (al.empty() ? "" : (":" + al)) + "] "
+                                + resp.value("vendor", std::string{}) + " / "
+                                + resp.value("model", std::string{}) + " v"
+                                + resp.value("revision", std::string{});
                 set_status(msg);
             }
 
@@ -1102,26 +1104,26 @@ namespace erim::gui
                 ListView_DeleteAllItems(cli_list_vars);
                 if (selected_client_ipc.empty()) { set_status("Nenhum cliente selecionado.", true); return; }
                 std::string sel = selected_conn_selector();
-                json        req = {{"op", "list"}};
-                if (!sel.empty()) req["prefix"] = sel;
+                json        req = {{"op", "list"}, {"ref", sel}};
                 json        resp;
                 std::string err;
                 if (!erim::mms::ipc_call(selected_client_ipc, req, resp, err)) {
                     set_status("Erro ao listar variaveis remotas: " + err, true);
                     return;
                 }
-                auto paths = resp.value("paths", std::vector<std::string>{});
-                // Also batch-read current values so the table is immediately informative!
+                auto names = resp.value("names", std::vector<std::string>{});
+                std::vector<std::string> qpaths;
+                for (const auto& n : names) qpaths.push_back(sel.empty() ? n : (sel + "." + n));
                 json values = json::object();
-                if (!paths.empty()) {
+                if (!qpaths.empty()) {
                     json        gr;
                     std::string gerr;
-                    if (erim::mms::ipc_call(selected_client_ipc, {{"op", "get"}, {"paths", paths}}, gr, gerr)) {
+                    if (erim::mms::ipc_call(selected_client_ipc, {{"op", "get"}, {"paths", qpaths}}, gr, gerr)) {
                         values = gr.value("values", json::object());
                     }
                 }
                 int row = 0;
-                for (const auto& p : paths) {
+                for (const auto& p : qpaths) {
                     std::wstring wp = utf8_to_wide(p);
                     std::string  vs;
                     if (values.contains(p)) {
@@ -1136,7 +1138,70 @@ namespace erim::gui
                     ListView_SetItemText(cli_list_vars, row, 1, wv.data());
                     ++row;
                 }
-                set_status("Listadas " + std::to_string(paths.size()) + " variaveis remotas.");
+                set_status("Listadas " + std::to_string(qpaths.size()) + " variaveis remotas.");
+            }
+
+            void on_client_upload_file() {
+                if (selected_client_ipc.empty()) { set_status("Nenhum cliente selecionado.", true); return; }
+                IFileOpenDialog* dlg = nullptr;
+                if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_IFileOpenDialog, reinterpret_cast<void**>(&dlg)))) {
+                    return;
+                }
+                dlg->SetTitle(L"Enviar ficheiro via MMS File Transfer (ObtainFile [46])");
+                std::string local_path;
+                if (SUCCEEDED(dlg->Show(hwnd))) {
+                    IShellItem* item = nullptr;
+                    if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+                        PWSTR p = nullptr;
+                        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
+                            local_path = wide_to_utf8(p);
+                            CoTaskMemFree(p);
+                        }
+                        item->Release();
+                    }
+                }
+                dlg->Release();
+                if (local_path.empty()) return;
+
+                std::string sel = selected_conn_selector();
+                json        resp;
+                std::string err;
+                if (!erim::mms::ipc_call(selected_client_ipc, {{"op", "upload"}, {"ref", sel}, {"local", local_path}}, resp, err)) {
+                    set_status("Upload falhou: " + err, true);
+                    return;
+                }
+                set_status("Upload MMS OK: " + resp.value("remote", std::string{}) + " ("
+                           + std::to_string(resp.value("bytes", uint64_t{0})) + " bytes)");
+            }
+
+            void on_client_download_file() {
+                if (selected_client_ipc.empty()) { set_status("Nenhum cliente selecionado.", true); return; }
+                std::string sel = selected_conn_selector();
+                json        fl_resp;
+                std::string err;
+                if (!erim::mms::ipc_call(selected_client_ipc, {{"op", "files"}, {"ref", sel}}, fl_resp, err)) {
+                    set_status("FileDirectory falhou: " + err, true);
+                    return;
+                }
+                const auto& files = fl_resp["files"];
+                if (!files.is_array() || files.empty()) {
+                    set_status("Nenhum ficheiro disponivel no servidor remoto.", true);
+                    return;
+                }
+                std::string remote = trim_copy(get_ctrl_utf8(cli_path));
+                bool        found  = false;
+                for (const auto& f : files) {
+                    if (f.value("name", std::string{}) == remote) { found = true; break; }
+                }
+                if (!found) remote = files[0].value("name", std::string{});
+
+                json resp;
+                if (!erim::mms::ipc_call(selected_client_ipc, {{"op", "download"}, {"ref", sel}, {"remote", remote}}, resp, err)) {
+                    set_status("Download falhou: " + err, true);
+                    return;
+                }
+                set_status("Download MMS OK: " + remote + " -> " + resp.value("local", std::string{})
+                           + " (" + std::to_string(resp.value("bytes", uint64_t{0})) + " bytes)");
             }
 
             void on_client_get() {
@@ -1522,6 +1587,8 @@ namespace erim::gui
                         {L"#ID", 70}, {L"URL / Host", 320}, {L"Porta", 90}, {L"TLS", 80}, {L"Alias", 240}
                     });
 
+                    st->cli_upload   = st->make_btn(kIdCliBtnUpload,   L"Enviar Ficheiro", BtnStyle::Emerald, 1);
+                    st->cli_download = st->make_btn(kIdCliBtnDownload, L"Baixar Ficheiro", BtnStyle::Neutral, 1);
                     st->cli_identify = st->make_btn(kIdCliBtnIdentify, L"Identify IED", BtnStyle::Neutral, 1);
                     st->cli_list_btn = st->make_btn(kIdCliBtnListVars, L"Listar Variaveis", BtnStyle::Primary, 1);
                     st->cli_list_vars = st->make_listview(kIdCliListVars, 1, {
@@ -1712,6 +1779,8 @@ namespace erim::gui
                             break;
                         case kIdCliBtnConnect:  st->on_client_connect(); break;
                         case kIdCliBtnDisconn:  st->on_client_disconnect(); break;
+                        case kIdCliBtnUpload:   st->on_client_upload_file(); break;
+                        case kIdCliBtnDownload: st->on_client_download_file(); break;
                         case kIdCliBtnIdentify: st->on_client_identify(); break;
                         case kIdCliBtnListVars: st->on_client_list_vars(); break;
                         case kIdCliBtnGet:      st->on_client_get(); break;
