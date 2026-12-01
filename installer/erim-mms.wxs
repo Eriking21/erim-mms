@@ -1,0 +1,117 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="erim-mms"
+           Manufacturer="erimCompany"
+           Version="$(var.Version)"
+           UpgradeCode="A2E7C4D9-3B51-4F82-9C14-7E6B2D8A5F10"
+           Scope="perMachine"
+           Language="1046"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="erim-mms — Servidor VMD e Cliente MMS (ISO 9506 / IEC 61850-8-1) · Copyright © 2026 erimCompany" />
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do [ProductName] já está instalada." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Eriking21/erim-mms" />
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <!-- Default directory: C:\Program Files\erimCompany\erim-mms on both 64-bit and 32-bit Windows -->
+    <StandardDirectory Id="ProgramFilesFolder">
+      <Directory Id="CompanyFolder" Name="erimCompany">
+        <Directory Id="INSTALLFOLDER" Name="erim-mms" />
+      </Directory>
+    </StandardDirectory>
+
+    <SetProperty Id="USER_SET_INSTALLFOLDER"
+                 Value="1"
+                 Before="CostFinalize"
+                 Sequence="both"
+                 Condition="INSTALLFOLDER" />
+
+    <SetDirectory Id="INSTALLFOLDER"
+                  Value="[WindowsVolume]Program Files\erimCompany\erim-mms"
+                  Condition="VersionNT64 AND NOT Installed AND NOT USER_SET_INSTALLFOLDER" />
+
+    <!-- Start Menu folder under erimCompany\erim-mms -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="CompanyStartMenuFolder" Name="erimCompany">
+        <Directory Id="AppStartMenuFolder" Name="erim-mms" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Windows 64-bit binaries (installed automatically on 64-bit Windows) -->
+    <ComponentGroup Id="BinariesWin64" Directory="INSTALLFOLDER">
+      <Component Id="CompWin64Cli" Guid="B3C4D5E6-7F80-4A91-B2C3-D4E5F6071801" Condition="VersionNT64">
+        <File Id="Win64CliExe" Source="$(var.Win64Dir)\erim-mms-cli.exe" Name="erim-mms-cli.exe" ShortName="erimmc6.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CompWin64Gui" Guid="B3C4D5E6-7F80-4A91-B2C3-D4E5F6071805" Condition="VersionNT64">
+        <File Id="Win64GuiExe" Source="$(var.Win64Dir)\erim-mms-gui.exe" Name="erim-mms-gui.exe" ShortName="erimmg6.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Windows 32-bit binaries (installed automatically on 32-bit Windows) -->
+    <ComponentGroup Id="BinariesWin32" Directory="INSTALLFOLDER">
+      <Component Id="CompWin32Cli" Guid="B3C4D5E6-7F80-4A91-B2C3-D4E5F6071802" Condition="NOT VersionNT64">
+        <File Id="Win32CliExe" Source="$(var.Win32Dir)\erim-mms-cli.exe" Name="erim-mms-cli.exe" ShortName="erimmc3.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CompWin32Gui" Guid="B3C4D5E6-7F80-4A91-B2C3-D4E5F6071806" Condition="NOT VersionNT64">
+        <File Id="Win32GuiExe" Source="$(var.Win32Dir)\erim-mms-gui.exe" Name="erim-mms-gui.exe" ShortName="erimmg3.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- System PATH registration + Start Menu shortcuts -->
+    <ComponentGroup Id="SystemIntegration">
+      <Component Id="CompSystemPath" Directory="INSTALLFOLDER" Guid="B3C4D5E6-7F80-4A91-B2C3-D4E5F6071803">
+        <Environment Id="ErimMmsSystemPath"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\erimCompany\erim-mms"
+                       Name="InstallDir"
+                       Type="string"
+                       Value="[INSTALLFOLDER]"
+                       KeyPath="yes" />
+      </Component>
+
+      <Component Id="CompStartMenu" Directory="AppStartMenuFolder" Guid="B3C4D5E6-7F80-4A91-B2C3-D4E5F6071804">
+        <Shortcut Id="StartMenuGui"
+                  Name="erim-mms"
+                  Description="Abrir erim-mms (Interface Grafica — Servidor VMD e Cliente MMS)"
+                  Target="[INSTALLFOLDER]erim-mms-gui.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon.ico" />
+        <Shortcut Id="StartMenuUninstall"
+                  Name="Desinstalar erim-mms"
+                  Description="Remove o erim-mms, atalhos e entrada do PATH"
+                  Target="[SystemFolder]msiexec.exe"
+                  Arguments="/x [ProductCode]" />
+        <RemoveFolder Id="RemoveAppStartMenuFolder" Directory="AppStartMenuFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveCompanyStartMenuFolder" Directory="CompanyStartMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\erimCompany\erim-mms"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="erim-mms" Level="1">
+      <ComponentGroupRef Id="BinariesWin64" />
+      <ComponentGroupRef Id="BinariesWin32" />
+      <ComponentGroupRef Id="SystemIntegration" />
+    </Feature>
+
+  </Package>
+</Wix>

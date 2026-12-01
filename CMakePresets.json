@@ -1,0 +1,129 @@
+{
+    "version": 8,
+    "configurePresets": [
+        {
+            "name": "clang-debug",
+            "displayName": "Clang Debug (Local)",
+            "description": "Debug build with Clang for local development (bin/)",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_BUILD_TYPE": "Debug",
+                "ERIM_TARGET_ARCH": "native"
+            }
+        },
+        {
+            "name": "clang-native",
+            "displayName": "Clang Native (Release)",
+            "description": "Optimized local Clang build (-O3 -march=native) outputting to bin/",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_BUILD_TYPE": "Release",
+                "ERIM_TARGET_ARCH": "native"
+            }
+        },
+        {
+            "name": "win64",
+            "displayName": "Windows x64 (Portable)",
+            "description": "Portable Windows 64-bit build (x86-64, static CRT /MT) outputting to dist/win64/",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_C_COMPILER_TARGET": "x86_64-pc-windows-msvc",
+                "CMAKE_CXX_COMPILER_TARGET": "x86_64-pc-windows-msvc",
+                "CMAKE_BUILD_TYPE": "Release",
+                "ERIM_PORTABLE_DIST": "ON",
+                "ERIM_TARGET_ARCH": "x86-64",
+                "ERIM_OUTPUT_DIR": "${sourceDir}/dist/win64"
+            }
+        },
+        {
+            "name": "win32",
+            "displayName": "Windows x86 32-bit (Portable)",
+            "description": "Portable Windows 32-bit build (i686, static CRT /MT) outputting to dist/win32/",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_C_COMPILER_TARGET": "i686-pc-windows-msvc",
+                "CMAKE_CXX_COMPILER_TARGET": "i686-pc-windows-msvc",
+                "CMAKE_BUILD_TYPE": "Release",
+                "ERIM_PORTABLE_DIST": "ON",
+                "ERIM_TARGET_ARCH": "i686",
+                "ERIM_OUTPUT_DIR": "${sourceDir}/dist/win32"
+            }
+        },
+        {
+            "name": "unix64",
+            "displayName": "Unix x86-64 (Portable)",
+            "description": "Portable Linux/Unix 64-bit build (-m64 -march=x86-64) outputting to dist/unix64/",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "condition": {
+                "type": "notEquals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_BUILD_TYPE": "Release",
+                "ERIM_PORTABLE_DIST": "ON",
+                "ERIM_TARGET_ARCH": "x86-64",
+                "ERIM_OUTPUT_DIR": "${sourceDir}/dist/unix64"
+            }
+        },
+        {
+            "name": "unix86",
+            "displayName": "Unix x86 32-bit (Portable)",
+            "description": "Portable Linux/Unix 32-bit build (-m32 -march=i686) outputting to dist/unix86/",
+            "binaryDir": "${sourceDir}/.build/${presetName}",
+            "generator": "Ninja",
+            "condition": {
+                "type": "notEquals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/${presetName}",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_BUILD_TYPE": "Release",
+                "ERIM_PORTABLE_DIST": "ON",
+                "ERIM_TARGET_ARCH": "i686",
+                "ERIM_OUTPUT_DIR": "${sourceDir}/dist/unix86"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "clang-debug",  "configurePreset": "clang-debug"  },
+        { "name": "clang-native", "configurePreset": "clang-native" },
+        { "name": "win64",        "configurePreset": "win64"        },
+        { "name": "win32",        "configurePreset": "win32"        },
+        { "name": "unix64",       "configurePreset": "unix64"       },
+        { "name": "unix86",       "configurePreset": "unix86"       }
+    ]
+}

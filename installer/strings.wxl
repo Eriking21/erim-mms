@@ -1,0 +1,10 @@
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="pt-BR">
+  <String Id="WelcomeDlgTitle" Value="{\WixUI_Font_Bigger}Bem-vindo ao Instalador do [ProductName]" />
+  <String Id="WelcomeDlgDescription" Value="Este assistente instalará o [ProductName] (Servidor e Cliente MMS ISO 9506 / IEC 61850-8-1 em C++23) da erimCompany no seu computador, selecionando automaticamente a versão 64-bit ou 32-bit.&#xA;&#xA;Clique em Avançar para continuar ou em Cancelar para sair." />
+  <String Id="LicenseAgreementDlgTitle" Value="{\WixUI_Font_Title}Licença de Uso e Copyright" />
+  <String Id="LicenseAgreementDlgDescription" Value="Leia os termos da licença MIT da erimCompany antes de continuar." />
+  <String Id="InstallDirDlgTitle" Value="{\WixUI_Font_Title}Pasta de Destino" />
+  <String Id="InstallDirDlgDescription" Value="Clique em Avançar para instalar na pasta padrão ou em Alterar para escolher outro diretório. A pasta escolhida será adicionada automaticamente ao PATH do sistema." />
+  <String Id="ExitDialogTitle" Value="{\WixUI_Font_Bigger}[ProductName] instalado com sucesso!" />
+  <String Id="ExitDialogDescription" Value="O [ProductName] (erimCompany) foi instalado e adicionado ao PATH do sistema. Abra um novo terminal para usar o comando 'erim-mms'." />
+</WixLocalization>
