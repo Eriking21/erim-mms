@@ -21,6 +21,7 @@ function(erim_apply_platform_libs target_name)
             WIN32_LEAN_AND_MEAN
             NOMINMAX
             _CRT_SECURE_NO_WARNINGS
+            _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
             SECURITY_WIN32
         )
         target_link_libraries(${target_name} PUBLIC
