@@ -1,10 +1,10 @@
 # Instalador opcional por usuario do erim-mms (Windows)
-# Copia erim-mms-cli.exe e erim-mms-gui.exe para %LOCALAPPDATA%\erim-mms\bin e adiciona ao PATH do usuario.
+# Copia erim-mms-cli.exe e erim-mms-gui.exe para %LOCALAPPDATA%\ErimCompany\erim-mms\bin e adiciona ao PATH do usuario.
 
 $ErrorActionPreference = "Stop"
 
 $srcDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
-$destDir = Join-Path $env:LOCALAPPDATA "erim-mms\bin"
+$destDir = Join-Path $env:LOCALAPPDATA "ErimCompany\erim-mms\bin"
 
 New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 foreach ($exe in @("erim-mms-cli.exe", "erim-mms-gui.exe")) {

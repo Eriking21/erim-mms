@@ -12,7 +12,8 @@
                 "CMAKE_C_COMPILER": "clang",
                 "CMAKE_CXX_COMPILER": "clang++",
                 "CMAKE_BUILD_TYPE": "Debug",
-                "ERIM_TARGET_ARCH": "native"
+                "ERIM_TARGET_ARCH": "native",
+                "ERIM_OUTPUT_DIR": "${sourceDir}/../bin"
             }
         },
         {
@@ -26,7 +27,8 @@
                 "CMAKE_C_COMPILER": "clang",
                 "CMAKE_CXX_COMPILER": "clang++",
                 "CMAKE_BUILD_TYPE": "Release",
-                "ERIM_TARGET_ARCH": "native"
+                "ERIM_TARGET_ARCH": "native",
+                "ERIM_OUTPUT_DIR": "${sourceDir}/../bin"
             }
         },
         {

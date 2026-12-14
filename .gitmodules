@@ -1,0 +1,4 @@
+[submodule "dependencies/erim_cmake_configs"]
+	path = dependencies/erim_cmake_configs
+	url = https://github.com/Eriking21/erim_cmake_configs.git
+	shallow = true

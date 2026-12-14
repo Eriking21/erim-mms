@@ -2,7 +2,7 @@
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
   <Package Name="erim-mms"
-           Manufacturer="erimCompany"
+           Manufacturer="ErimCompany"
            Version="$(var.Version)"
            UpgradeCode="A2E7C4D9-3B51-4F82-9C14-7E6B2D8A5F10"
            Scope="perMachine"
@@ -10,7 +10,7 @@
            InstallerVersion="500"
            Compressed="yes">
 
-    <SummaryInformation Description="erim-mms — Servidor VMD e Cliente MMS (ISO 9506 / IEC 61850-8-1) · Copyright © 2026 erimCompany" />
+    <SummaryInformation Description="erim-mms — Servidor VMD e Cliente MMS (ISO 9506 / IEC 61850-8-1) · Copyright © 2026 ErimCompany" />
     <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do [ProductName] já está instalada." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -22,9 +22,9 @@
 
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
 
-    <!-- Default directory: C:\Program Files\erimCompany\erim-mms on both 64-bit and 32-bit Windows -->
+    <!-- Default directory: C:\Program Files\ErimCompany\erim-mms on both 64-bit and 32-bit Windows -->
     <StandardDirectory Id="ProgramFilesFolder">
-      <Directory Id="CompanyFolder" Name="erimCompany">
+      <Directory Id="CompanyFolder" Name="ErimCompany">
         <Directory Id="INSTALLFOLDER" Name="erim-mms" />
       </Directory>
     </StandardDirectory>
@@ -36,12 +36,12 @@
                  Condition="INSTALLFOLDER" />
 
     <SetDirectory Id="INSTALLFOLDER"
-                  Value="[WindowsVolume]Program Files\erimCompany\erim-mms"
+                  Value="[WindowsVolume]Program Files\ErimCompany\erim-mms"
                   Condition="VersionNT64 AND NOT Installed AND NOT USER_SET_INSTALLFOLDER" />
 
-    <!-- Start Menu folder under erimCompany\erim-mms -->
+    <!-- Start Menu folder under ErimCompany\erim-mms -->
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="CompanyStartMenuFolder" Name="erimCompany">
+      <Directory Id="CompanyStartMenuFolder" Name="ErimCompany">
         <Directory Id="AppStartMenuFolder" Name="erim-mms" />
       </Directory>
     </StandardDirectory>
@@ -77,7 +77,7 @@
                      Action="set"
                      System="yes" />
         <RegistryValue Root="HKLM"
-                       Key="Software\erimCompany\erim-mms"
+                       Key="Software\ErimCompany\erim-mms"
                        Name="InstallDir"
                        Type="string"
                        Value="[INSTALLFOLDER]"
@@ -99,7 +99,7 @@
         <RemoveFolder Id="RemoveAppStartMenuFolder" Directory="AppStartMenuFolder" On="uninstall" />
         <RemoveFolder Id="RemoveCompanyStartMenuFolder" Directory="CompanyStartMenuFolder" On="uninstall" />
         <RegistryValue Root="HKLM"
-                       Key="Software\erimCompany\erim-mms"
+                       Key="Software\ErimCompany\erim-mms"
                        Name="StartMenuShortcut"
                        Type="integer"
                        Value="1"

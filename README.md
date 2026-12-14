@@ -31,7 +31,7 @@ Baixe na página de [**Releases**](https://github.com/Eriking21/erim-mms/release
 
 1. **Instalador Universal (`.msi`) — Recomendado:**
    - Detecta automaticamente Windows 64-bit (`win64`) ou 32-bit (`win32`).
-   - Instala em `C:\Program Files\erimCompany\erim-mms`, adiciona ao `PATH` do sistema e cria atalhos no Menu Iniciar.
+   - Instala em `C:\Program Files\ErimCompany\erim-mms`, adiciona ao `PATH` do sistema e cria atalhos no Menu Iniciar.
 2. **Portátil (`.zip`):**
    - Zero dependências externas (CRT estático `/MT`). Extraia e execute `erim-mms-cli.exe` / `erim-mms-gui.exe` (ou rode `install.ps1` para adicionar ao `PATH` do usuário).
 
@@ -90,4 +90,4 @@ cmake --preset unix64 && cmake --build --preset unix64 --parallel
 
 ## Licença
 
-MIT License — Copyright © 2026 **erimCompany (Eriking21)**.
+MIT License — Copyright © 2026 **ErimCompany (Eriking21)**.

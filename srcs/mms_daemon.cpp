@@ -298,7 +298,7 @@ namespace erim::mms
 
                     // Identify [82]
                     if (svc.tag == 82) {
-                        session->conn->send_mms_pdu(build_identify_response(inv, "erimCompany", "erim-mms", "1.2.0"));
+                        session->conn->send_mms_pdu(build_identify_response(inv, "ErimCompany", "erim-mms", "1.2.0"));
                     }
                     // GetNameList [1]
                     else if (svc.tag == 1) {

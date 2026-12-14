@@ -16,11 +16,11 @@ BEGIN
     BEGIN
         BLOCK "041604b0"
         BEGIN
-            VALUE "CompanyName", "erimCompany"
+            VALUE "CompanyName", "ErimCompany"
             VALUE "FileDescription", "erim-mms - Servidor e Cliente MMS (ISO 9506 / IEC 61850-8-1) em C++23"
             VALUE "FileVersion", "1.2.0.0"
             VALUE "InternalName", "erim-mms"
-            VALUE "LegalCopyright", "Copyright (c) 2026 erimCompany (Eriking21). Licenca MIT."
+            VALUE "LegalCopyright", "Copyright (c) 2026 ErimCompany (Eriking21). Licenca MIT."
             VALUE "ProductName", "erim-mms"
             VALUE "ProductVersion", "1.2.0"
         END
