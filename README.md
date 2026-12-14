@@ -71,9 +71,18 @@ erim-mms-cli -s all
 
 ---
 
+## Integração com `erim_gallery` e `erim_tickets` (`MmsClientDevice` & `MmsServerDevice`)
+
+A biblioteca `erim_mms_core` expõe em [`includes/mms_gallery.hpp`](includes/mms_gallery.hpp) duas derivadas de `erim::gallery::virtual_device` sobre [`erim_gallery`](../erim_gallery) e [`erim_tickets`](../erim_tickets):
+
+- **`MmsClientDevice`:** os 6 métodos virtuais (`connect`, `disconnect`, `pull`, `push`, `push`, `sync`) ficam 100% dedicados ao ciclo SCADA em tempo real (batching de `ReadRequest`/`WriteRequest` em `sync()`, codec directo BER ↔ `Unified_t` via `Snap::type` inline de 8 bytes, e `InformationReport` on-change directo para `Snap::pipe[0]`). Os serviços de protocolo (`identify`, `get_name_list`, `request_report`, `file_directory`, `download_file`, `upload_file`, `delete_file`) são métodos próprios sobre a mesma `MmsConnection` TCP/TLS, aceitando opcionalmente `Snap* progress_snap` para barra de progresso lock-free na HMI (`erim_musa`).
+- **`MmsServerDevice`:** expõe directamente `Snap*` da `Gallery` numa porta TCP/TLS MMS (`Read [4]` lock-free sobre `Snap::pull()`, `Write [5]` directo no `Snap`, `InformationReport` on-change via `subscribed_vars` + `sync()`, e ISO 9506-2 File Transfer em streaming contínuo de 64 KB).
+
+---
+
 ## Compilando do Código-Fonte
 
-Requisitos: **CMake ≥ 3.28**, **Clang (C++23)**, **Ninja**.
+Requisitos: **CMake ≥ 3.28**, **Clang (C++23)**, **Ninja**, e os módulos irmãos [`erim_primitives`](../erim_primitives), [`erim_tickets`](../erim_tickets) e [`erim_gallery`](../erim_gallery) ao lado (ou configuráveis via `-DERIM_PRIMITIVES_DIR`, `-DERIM_TICKETS_DIR`, `-DERIM_GALLERY_DIR`).
 
 ```powershell
 cmake --preset win64 && cmake --build --preset win64 --parallel

@@ -20,6 +20,8 @@ function(erim_apply_platform_libs target_name)
         target_compile_definitions(${target_name} PUBLIC
             WIN32_LEAN_AND_MEAN
             NOMINMAX
+            _WIN32_WINNT=0x0A00
+            NTDDI_VERSION=0x0A000005
             _CRT_SECURE_NO_WARNINGS
             _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
             SECURITY_WIN32
@@ -57,5 +59,8 @@ function(erim_apply_gui_libs target_name)
         target_link_options(${target_name} PRIVATE
             "-Wl,/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
         )
+        if(MINGW)
+            target_link_options(${target_name} PRIVATE -municode)
+        endif()
     endif()
 endfunction()

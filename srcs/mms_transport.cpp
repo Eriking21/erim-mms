@@ -43,7 +43,11 @@ namespace erim::mms
     } // namespace
 
     MmsConnection::MmsConnection(erim::net::socket_t sock, std::unique_ptr<erim::tls::TlsConnection> tls)
-        : m_sock(sock), m_tls(std::move(tls)) {}
+        : m_sock(sock), m_tls(std::move(tls)) {
+        if (m_sock != erim::net::kInvalidSocket) {
+            erim::net::set_nodelay(m_sock);
+        }
+    }
 
     MmsConnection::~MmsConnection() {
         close();
@@ -100,18 +104,27 @@ namespace erim::mms
 
     bool MmsConnection::send_cotp_dt(const std::vector<uint8_t>& tsdu) {
         // Segment TSDU into COTP DT TPDUs respecting m_max_tpdu (RFC 905: EOT=0x80 on final fragment)
+        // Builds TPKT (4B) + COTP DT (3B) + payload directly in 1 buffer (zero intermediate copy!)
         size_t max_user = (m_max_tpdu > 16u) ? (m_max_tpdu - 3u) : 1021u;
         size_t off      = 0;
+        std::vector<uint8_t> frame;
         do {
-            size_t               chunk = std::min(max_user, tsdu.size() - off);
-            bool                 last  = (off + chunk >= tsdu.size());
-            std::vector<uint8_t> tpdu;
-            tpdu.reserve(3 + chunk);
-            tpdu.push_back(0x02);               // LI = 2
-            tpdu.push_back(kCotpDT);            // DT TPDU (0xF0)
-            tpdu.push_back(last ? 0x80u : 0x00u); // EOT = 1 on last TPDU (RFC 905)
-            if (chunk > 0) tpdu.insert(tpdu.end(), tsdu.begin() + static_cast<ptrdiff_t>(off), tsdu.begin() + static_cast<ptrdiff_t>(off + chunk));
-            if (!send_tpkt(tpdu)) return false;
+            const size_t chunk = std::min(max_user, tsdu.size() - off);
+            const bool   last  = (off + chunk >= tsdu.size());
+            const size_t total = 4 + 3 + chunk;
+            if (total > 65535u) return false;
+            frame.resize(total);
+            frame[0] = kTpktVersion;
+            frame[1] = 0x00;
+            frame[2] = static_cast<uint8_t>((total >> 8) & 0xFFu);
+            frame[3] = static_cast<uint8_t>(total & 0xFFu);
+            frame[4] = 0x02;                   // COTP LI = 2
+            frame[5] = kCotpDT;                // DT TPDU (0xF0)
+            frame[6] = last ? 0x80u : 0x00u;   // EOT = 1 on last TPDU (RFC 905)
+            if (chunk > 0) {
+                std::memcpy(frame.data() + 7, tsdu.data() + off, chunk);
+            }
+            if (!raw_send(frame.data(), total)) return false;
             off += chunk;
         } while (off < tsdu.size());
         return true;
@@ -366,37 +379,136 @@ namespace erim::mms
         return false;
     }
 
-    std::vector<uint8_t> MmsConnection::wrap_osi_data(const std::vector<uint8_t>& mms_pdu) {
-        using namespace erim::ber;
-        // Presentation CPC-type (0x61 -> SEQUENCE { ctx_id=3, [0] mms_pdu })
-        std::vector<uint8_t> pdv_body;
-        append_int(pdv_body, 3);
-        append_tlv(pdv_body, TagClass::Context, true, 0, mms_pdu);
-        std::vector<uint8_t> pdv_seq;
-        append_tlv(pdv_seq, TagClass::Universal, true, UniversalTag::Sequence, pdv_body);
-        std::vector<uint8_t> pres;
-        append_tlv(pres, TagClass::Application, true, 1, pdv_seq);
+    namespace
+    {
+        inline bool read_ber_hdr(const uint8_t* data, size_t len, size_t& off,
+                                 uint8_t& tag_byte, size_t& content_off, size_t& content_len) noexcept {
+            if (off >= len) return false;
+            tag_byte = data[off++];
+            if ((tag_byte & 0x1Fu) == 0x1Fu) {
+                // High-tag-number form not expected on OSI Presentation outer tags; fall back
+                return false;
+            }
+            if (off >= len) return false;
+            uint8_t lb = data[off++];
+            if ((lb & 0x80u) == 0) {
+                content_len = lb;
+            } else {
+                uint8_t n = lb & 0x7Fu;
+                if (n == 0 || n > 4 || off + n > len) return false;
+                content_len = 0;
+                for (uint8_t i = 0; i < n; ++i) {
+                    content_len = (content_len << 8) | data[off++];
+                }
+            }
+            if (off + content_len > len) return false;
+            content_off = off;
+            return true;
+        }
 
-        // ISO 8327 Session GIVE-TOKENS (0x01 0x00) + DATA-TRANSFER (0x01 0x00)
+        inline size_t ber_len_size(size_t l) noexcept {
+            if (l < 0x80u) return 1;
+            if (l <= 0xFFu) return 2;
+            if (l <= 0xFFFFu) return 3;
+            if (l <= 0xFFFFFFu) return 4;
+            return 5;
+        }
+
+        inline void write_ber_len(std::vector<uint8_t>& out, size_t l) {
+            if (l < 0x80u) {
+                out.push_back(static_cast<uint8_t>(l));
+            } else if (l <= 0xFFu) {
+                out.push_back(0x81u);
+                out.push_back(static_cast<uint8_t>(l));
+            } else if (l <= 0xFFFFu) {
+                out.push_back(0x82u);
+                out.push_back(static_cast<uint8_t>((l >> 8) & 0xFFu));
+                out.push_back(static_cast<uint8_t>(l & 0xFFu));
+            } else if (l <= 0xFFFFFFu) {
+                out.push_back(0x83u);
+                out.push_back(static_cast<uint8_t>((l >> 16) & 0xFFu));
+                out.push_back(static_cast<uint8_t>((l >> 8) & 0xFFu));
+                out.push_back(static_cast<uint8_t>(l & 0xFFu));
+            } else {
+                out.push_back(0x84u);
+                out.push_back(static_cast<uint8_t>((l >> 24) & 0xFFu));
+                out.push_back(static_cast<uint8_t>((l >> 16) & 0xFFu));
+                out.push_back(static_cast<uint8_t>((l >> 8) & 0xFFu));
+                out.push_back(static_cast<uint8_t>(l & 0xFFu));
+            }
+        }
+    } // namespace
+
+    std::vector<uint8_t> MmsConnection::wrap_osi_data(const std::vector<uint8_t>& mms_pdu) {
+        // Single-allocation OSI Session + Presentation CPC-type framing:
+        //   Session: 01 00 01 00
+        //   0x61 <pres_len> [ 0x30 <seq_len> [ 02 01 03 | 0xA0 <pdu_len> <mms_pdu> ] ]
+        const size_t pdu_len    = mms_pdu.size();
+        const size_t single_len = 1 + ber_len_size(pdu_len) + pdu_len; // 0xA0 <len> <pdu>
+        const size_t seq_body   = 3 + single_len;                      // 02 01 03 + single
+        const size_t seq_len    = 1 + ber_len_size(seq_body) + seq_body;
+        const size_t total      = 4 + 1 + ber_len_size(seq_len) + seq_len;
+
         std::vector<uint8_t> spdu;
-        spdu.reserve(4 + pres.size());
+        spdu.reserve(total);
+        // ISO 8327 Session GIVE-TOKENS + DATA-TRANSFER
         spdu.push_back(0x01);
         spdu.push_back(0x00);
         spdu.push_back(0x01);
         spdu.push_back(0x00);
-        spdu.insert(spdu.end(), pres.begin(), pres.end());
+        // Presentation 0x61
+        spdu.push_back(0x61);
+        write_ber_len(spdu, seq_len);
+        // PDV-list SEQUENCE 0x30
+        spdu.push_back(0x30);
+        write_ber_len(spdu, seq_body);
+        // presentation-context-identifier = 3
+        spdu.push_back(0x02);
+        spdu.push_back(0x01);
+        spdu.push_back(0x03);
+        // single-ASN1-type [0] CONSTRUCTED (0xA0)
+        spdu.push_back(0xA0);
+        write_ber_len(spdu, pdu_len);
+        if (pdu_len > 0) {
+            spdu.insert(spdu.end(), mms_pdu.data(), mms_pdu.data() + pdu_len);
+        }
         return spdu;
     }
 
     bool MmsConnection::unwrap_osi_data(const std::vector<uint8_t>& spdu, std::vector<uint8_t>& mms_pdu_out) {
         size_t pos = 0;
-        // Skip ISO 8327 Session Give-Tokens (0x01 0x00) and Data-Transfer (0x01 0x00) headers
         while (pos + 2 <= spdu.size() && spdu[pos] == 0x01 && spdu[pos + 1] == 0x00) {
             pos += 2;
         }
         if (pos >= spdu.size()) return false;
 
-        // Decode Presentation fully-encoded-data (0x61)
+        // Fast zero-alloc outer TLV peeling: avoids recursively parsing inner MMS PDU twice!
+        {
+            size_t off = pos;
+            uint8_t t = 0; size_t c_off = 0, c_len = 0;
+            if (read_ber_hdr(spdu.data(), spdu.size(), off, t, c_off, c_len) && t == 0x61) {
+                size_t pres_end = c_off + c_len;
+                size_t seq_off = c_off;
+                uint8_t st = 0; size_t s_off = 0, s_len = 0;
+                if (read_ber_hdr(spdu.data(), pres_end, seq_off, st, s_off, s_len) && st == 0x30) {
+                    size_t pdv_end = s_off + s_len;
+                    size_t cur = s_off;
+                    while (cur < pdv_end) {
+                        uint8_t ft = 0; size_t f_off = 0, f_len = 0;
+                        if (!read_ber_hdr(spdu.data(), pdv_end, cur, ft, f_off, f_len)) break;
+                        // [0] single-ASN1-type (0xA0) or [1] octet-aligned (0x81)
+                        if (ft == 0xA0 || ft == 0x81) {
+                            if (f_len == 0) return false;
+                            mms_pdu_out.assign(spdu.data() + f_off, spdu.data() + f_off + f_len);
+                            return true;
+                        }
+                        cur = f_off + f_len;
+                    }
+                }
+            }
+        }
+
+        // Fallback to full BER decoder for non-standard/indefinite-length Presentation framing
         size_t             off = pos;
         erim::ber::BerNode pres;
         if (!erim::ber::decode_tlv(spdu.data(), spdu.size(), off, pres)) return false;

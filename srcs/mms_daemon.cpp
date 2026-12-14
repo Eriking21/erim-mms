@@ -77,8 +77,9 @@ namespace erim::mms
             std::mutex                              sub_mtx;
             std::map<std::string, ReportSubscription> subs;
             std::map<std::string, uint32_t>         pending_buf_tm; // written via <path>$RP$BufTm before RptEna=true
-            int32_t                                 next_frsm_id{1};
-            std::map<int32_t, OpenFileHandle>       open_files;
+            int32_t                                              next_frsm_id{1};
+            std::map<int32_t, OpenFileHandle>                    open_files;
+            std::map<std::string, std::unique_ptr<std::fstream>> open_uploads;
         };
 
         std::string handle_ipc_json(
@@ -561,31 +562,39 @@ namespace erim::mms
                             session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 1, "Invalid destination file path"));
                         }
                         else {
-                            std::filesystem::create_directories(fpath.parent_path(), ec);
-                            std::ios::openmode mode = std::ios::binary | std::ios::out;
-                            if (offset == 0) mode |= std::ios::trunc;
-                            else mode |= std::ios::in;
+                            auto u_it = session->open_uploads.find(fname);
+                            if (offset == 0 || u_it == session->open_uploads.end() || !u_it->second) {
+                                std::filesystem::create_directories(fpath.parent_path(), ec);
+                                std::ios::openmode mode = std::ios::binary | std::ios::out;
+                                if (offset == 0) mode |= std::ios::trunc;
+                                else mode |= std::ios::in;
+                                auto fs = std::make_unique<std::fstream>(fpath, mode);
+                                if (!fs || !(*fs)) {
+                                    session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 2, "Failed to open destination file"));
+                                    continue;
+                                }
+                                u_it = session->open_uploads.insert_or_assign(fname, std::move(fs)).first;
+                            }
 
-                            std::fstream fs(fpath, mode);
-                            if (!fs) {
-                                session->conn->send_mms_pdu(build_confirmed_error(inv, 11, 2, "Failed to open destination file"));
-                            }
-                            else {
+                            std::fstream& fs = *u_it->second;
+                            if (offset > 0 && static_cast<uint64_t>(fs.tellp()) != offset) {
                                 fs.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
-                                if (!data_node->value.empty()) {
-                                    fs.write(reinterpret_cast<const char*>(data_node->value.data()),
-                                             static_cast<std::streamsize>(data_node->value.size()));
-                                }
-                                fs.flush();
-                                if (!more) {
-                                    erim::log::append_event(
-                                        port, "FILE",
-                                        session->peer + " UPLOAD COMPLETE " + fname + " ("
-                                            + std::to_string(offset + data_node->value.size()) + " B)"
-                                    );
-                                }
-                                session->conn->send_mms_pdu(build_obtain_file_response(inv));
                             }
+                            if (!data_node->value.empty()) {
+                                fs.write(reinterpret_cast<const char*>(data_node->value.data()),
+                                         static_cast<std::streamsize>(data_node->value.size()));
+                            }
+                            if (!more) {
+                                fs.flush();
+                                fs.close();
+                                session->open_uploads.erase(u_it);
+                                erim::log::append_event(
+                                    port, "FILE",
+                                    session->peer + " UPLOAD COMPLETE " + fname + " ("
+                                        + std::to_string(offset + data_node->value.size()) + " B)"
+                                );
+                            }
+                            session->conn->send_mms_pdu(build_obtain_file_response(inv));
                         }
                     }
                     else {

@@ -1,11 +1,14 @@
 #pragma once
 
 #include "ber.hpp"
-#include "erim_primitives/iterator.hpp"
+#include "gallery.hxx"
 
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <mutex>
+#include <new>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
@@ -13,8 +16,8 @@
 
 namespace erim::mms
 {
-    using ErimStr   = erim::Varlen32<char>;
-    using ErimBytes = erim::Varlen32<uint8_t>;
+    using ErimStr   = erim::Varlen<char>;
+    using ErimBytes = erim::Varlen<uint8_t>;
 
     inline std::string_view to_sv(const ErimStr& s) noexcept {
         return s.ptr ? std::string_view(s.ptr, s.count()) : std::string_view{};
@@ -76,33 +79,86 @@ namespace erim::mms
 
     bool parse_value_for_type(VarType type, std::string_view text, MmsValue& out, std::string& err_out);
 
-    // Embedded dynamic header for erim::Varlen32 child arrays
-    struct AstChildrenMeta {
-        uint32_t schema_rev{1};
-        uint32_t flags{0};
+    // Embedded dynamic header for erim::Varlen child arrays (current erim_primitives)
+    struct AstChildrenHead {
+        std::atomic<uint32_t> refs{1};
+        uint32_t              count{0};
+        uint32_t              schema_rev{1};
+        uint32_t              flags{0};
+
+        template <typename T, size_t padding>
+        static inline T* alloc(size_t n) noexcept {
+            void* raw = std::malloc(padding + n * sizeof(T));
+            if (!raw) return nullptr;
+            auto* h = new (raw) AstChildrenHead();
+            h->count = static_cast<uint32_t>(n);
+            h->refs.store(1, std::memory_order_relaxed);
+            T* ptr = reinterpret_cast<T*>(static_cast<char*>(raw) + erim::TrivialVarlen<T, AstChildrenHead>::offset);
+            for (size_t i = 0; i < n; ++i) new (&ptr[i]) T();
+            return ptr;
+        }
+
+        template <typename T>
+        static inline void subscribe(AstChildrenHead& h) noexcept {
+            h.refs.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        template <typename T>
+        static inline void unsubscribe(AstChildrenHead& h) noexcept {
+            if (h.refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::free(&h);
+            }
+        }
     };
 
     struct AstNode;
-    using AstChildren = erim::Varlen32<AstNode*, erim::Allocator<void>{}, AstChildrenMeta>;
+
+    struct AstChildren : erim::Varlen<AstNode*, AstChildrenHead> {
+        using Base = erim::Varlen<AstNode*, AstChildrenHead>;
+        using Base::Base;
+        using Base::operator=;
+
+        inline bool is_unique() const noexcept {
+            return this->ptr && this->head().refs.load(std::memory_order_acquire) == 1;
+        }
+
+        inline void reallocate(size_t new_n) noexcept {
+            if (new_n == 0) {
+                this->unsubscribe();
+                this->ptr = nullptr;
+                return;
+            }
+            const size_t old_n = this->count();
+            AstNode** next = AstChildrenHead::alloc<AstNode*, Base::padding>(new_n);
+            if (!next) return;
+            const size_t copy_n = (old_n < new_n) ? old_n : new_n;
+            if (copy_n > 0 && this->ptr) {
+                std::memcpy(next, this->ptr, copy_n * sizeof(AstNode*));
+            }
+            this->unsubscribe();
+            this->ptr = next;
+        }
+    };
 
     struct AstNode {
-        ErimStr     name{};
-        VarType     type{VarType::Node};
-        VarType     elem_type{VarType::Null}; // Element type when type == VarType::Array
-        ErimStr     elem_type_alias{};        // Named ASN.1 element type when Array of custom SEQUENCE
-        ErimStr     type_alias{};             // Optional named ASN.1 type name
-        ErimStr     source_file{};            // Non-empty when loaded from --load=<file.asn1>
-        uint32_t    asn1_tag{0};              // Context tag index inside parent SEQUENCE
-        uint32_t    report_buf_ms{0};         // 0 = none, >= 2 = on-change with BufTm (ms)
-        bool        explicit_node{false};
-        uint64_t    version{1};               // Incremented on every value change
-        uint64_t    last_change_ms{0};        // Steady-clock ms of last value mutation
-        MmsValue    value{};
-        AstChildren children{};
+        ErimStr               name{};
+        VarType               type{VarType::Node};
+        VarType               elem_type{VarType::Null}; // Element type when type == VarType::Array
+        ErimStr               elem_type_alias{};        // Named ASN.1 element type when Array of custom SEQUENCE
+        ErimStr               type_alias{};             // Optional named ASN.1 type name
+        ErimStr               source_file{};            // Non-empty when loaded from --load=<file.asn1>
+        uint32_t              asn1_tag{0};              // Context tag index inside parent SEQUENCE
+        uint32_t              report_buf_ms{0};         // 0 = none, >= 2 = on-change with BufTm (ms)
+        bool                  explicit_node{false};
+        uint64_t              version{1};               // Incremented on every value change
+        uint64_t              last_change_ms{0};        // Steady-clock ms of last value mutation
+        erim::gallery::Snap*  gallery_snap{nullptr};    // Optional lock-free Snap backing this leaf in Gallery
+        MmsValue              value{};
+        AstChildren           children{};
 
         AstNode() = default;
         ~AstNode() noexcept {
-            if (children.ptr && erim::atomic(children.head().refs).load(erim::acquire) == 1) {
+            if (children.is_unique()) {
                 for (size_t i = 0; i < children.count(); ++i) {
                     delete children[i];
                     children[i] = nullptr;
@@ -114,7 +170,7 @@ namespace erim::mms
         AstNode(AstNode&&) noexcept        = default;
         AstNode& operator=(AstNode&& o) noexcept {
             if (this != &o) {
-                if (children.ptr && erim::atomic(children.head().refs).load(erim::acquire) == 1) {
+                if (children.is_unique()) {
                     for (size_t i = 0; i < children.count(); ++i) {
                         delete children[i];
                         children[i] = nullptr;
@@ -131,6 +187,8 @@ namespace erim::mms
                 explicit_node   = o.explicit_node;
                 version         = o.version;
                 last_change_ms  = o.last_change_ms;
+                gallery_snap    = o.gallery_snap;
+                o.gallery_snap  = nullptr;
                 value           = std::move(o.value);
                 children        = std::move(o.children);
             }
