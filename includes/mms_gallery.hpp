@@ -119,6 +119,13 @@ namespace erim::mms
         bool request_report(std::string_view local_name, uint32_t buf_tm_ms = 50, bool enable = true);
 
         // ISO 9506-2 File Transfer (64 KB streaming; progress_snap opcional p/ HMI)
+        struct FileTransferResult {
+            std::atomic<uint8_t>  state{0}; // 0=Running, 1=Done, 2=Error
+            std::atomic<uint64_t> bytes_transferred{0};
+            std::atomic<uint64_t> total_bytes{0};
+            std::string           error{};
+        };
+
         bool file_directory(std::vector<MmsFileEntry>& out, std::string& err_out, std::string_view filter = {}, int timeout_ms = 10000);
         bool download_file(
             std::string_view     remote_name,
@@ -136,18 +143,41 @@ namespace erim::mms
         );
         bool delete_file(std::string_view remote_name, std::string& err_out, int timeout_ms = 10000);
 
+        // ISO 9506-2 File Transfer cooperativo via Tickets (ServiceId::Device::Call1):
+        // Separa rede (COMMUNICATION_MANAGERS) e disco (FILE_MANAGERS) em blocos de 64 KB
+        // com hand-off directo do Master Ticket a partir de reader_loop() (0 polling, 0 threads extra).
+        bool start_download(
+            std::string_view      remote_name,
+            const std::string&    local_path,
+            FileTransferResult*   result        = nullptr,
+            erim::gallery::Snap*  progress_snap = nullptr,
+            erim::tickets::Ticket on_complete   = {}
+        ) noexcept;
+
+        bool start_upload(
+            const std::string&    local_path,
+            std::string_view      remote_name,
+            FileTransferResult*   result        = nullptr,
+            erim::gallery::Snap*  progress_snap = nullptr,
+            erim::tickets::Ticket on_complete   = {}
+        ) noexcept;
+
        private:
         enum class PendingKind : uint8_t {
             ReadBatch,
             WriteBatch,
-            ServiceCall // Identify, GetNameList, FileDirectory/Open/Read/Close/Delete/ObtainFile
+            ServiceCall,       // Identify, GetNameList, FileDirectory/Open/Read/Close/Delete/ObtainFile (síncrono)
+            TicketServiceCall  // Hand-off cooperativo: reader_loop entrega resposta e dispara continuation.store()
         };
 
         struct PendingReq {
-            PendingKind                             kind{PendingKind::ReadBatch};
-            std::vector<erim::gallery::Snap*>       snaps;
+            PendingKind                              kind{PendingKind::ReadBatch};
+            std::vector<erim::gallery::Snap*>        snaps;
             const std::vector<erim::gallery::Snap*>* cached_snaps{nullptr};
-            size_t                                  write_count{0};
+            size_t                                   write_count{0};
+            erim::tickets::Ticket                    continuation{};
+            erim::ber::BerNode*                      resp_target{nullptr};
+            bool*                                    resp_ok_target{nullptr};
         };
 
         struct CachedReadBatch {
@@ -194,7 +224,24 @@ namespace erim::mms
             std::string&                err_out,
             int                         timeout_ms = 10000
         );
+        bool send_service_ticket(
+            uint32_t                    invoke_id,
+            const std::vector<uint8_t>& req_pdu,
+            erim::tickets::Ticket       continuation,
+            erim::ber::BerNode*         resp_target,
+            bool*                       resp_ok_target
+        ) noexcept;
         void reader_loop();
+
+        struct AsyncFileTransfer;
+        static bool dl_open_send(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool dl_open_done(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool dl_read_send(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool dl_read_write(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool dl_close_send(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool ul_read_chunk(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool ul_send_chunk(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool ul_chunk_ack(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
     };
 
     // ── MmsServerDevice : VirtualDevice ───────────────────────────────────────

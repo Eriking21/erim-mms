@@ -676,10 +676,21 @@ namespace erim::mms
             m_reader_thread.join();
         }
         m_conn.reset();
+        std::vector<erim::tickets::Ticket> aborted_continuations;
         {
             std::lock_guard<std::mutex> lk(m_pending_mtx);
+            for (auto& [inv_id, pr] : m_pending) {
+                (void)inv_id;
+                if (pr.kind == PendingKind::TicketServiceCall) {
+                    if (pr.resp_ok_target) *pr.resp_ok_target = false;
+                    if (!pr.continuation.is_noop()) aborted_continuations.push_back(pr.continuation);
+                }
+            }
             m_pending.clear();
             m_service_responses.clear();
+        }
+        for (const auto& cont : aborted_continuations) {
+            cont.store();
         }
         m_in_flight.store(0, std::memory_order_release);
         m_queued_reads.clear();
@@ -1024,6 +1035,453 @@ namespace erim::mms
         return send_service_and_wait(inv, build_file_delete_request(inv, remote_name), resp, err_out, timeout_ms);
     }
 
+    // ── ISO 9506-2 File Transfer Cooperativo via Tickets (ServiceId::Device) ──
+    struct alignas(64) MmsClientDevice::AsyncFileTransfer {
+        // Offset 0: Routine<12, 2> para que master.value.ptr == this no cleanup!
+        erim::tickets::Ticket::Routine<12, 2> routine{};
+
+        MmsClientDevice*         client{nullptr};
+        uint32_t                 dev_idx{UINT32_MAX};
+        std::string              remote_name{};
+        std::string              local_path{};
+        FileTransferResult*      result{nullptr};
+        Snap*                    progress_snap{nullptr};
+        erim::tickets::Ticket    on_complete{};
+
+        // Estado da transferência
+        int32_t                  frsm_id{0};
+        bool                     frsm_open{false};
+        bool                     failed{false};
+        std::string              error{};
+        uint64_t                 total_bytes{0};
+        uint64_t                 offset{0};
+        size_t                   chunk_len{0};
+        std::vector<uint8_t>     chunk_buf{};
+        std::ofstream            fout{};
+        std::ifstream            fin{};
+
+        // Resposta BER entregue pelo reader_loop() via hand-off do Master Ticket
+        BerNode                  last_resp{};
+        bool                     resp_ok{false};
+
+        [[nodiscard]] erim::tickets::Ticket master_at(uint32_t step_idx, erim::tickets::PoolNumber p) noexcept {
+            using namespace erim::tickets;
+            return Ticket{
+                .head    = Ticket::Head::make(ServiceId::Master, 0, p),
+                .idx     = step_idx,
+                .routine = routine.data()
+            };
+        }
+
+        void fail_and_cleanup_here(std::string msg, uint32_t next_noop_idx) noexcept {
+            failed = true;
+            if (error.empty()) error = std::move(msg);
+            // Muta o Noop imediatamente seguinte para disparar [0] cleanup na MESMA thread (zero UAF!)
+            routine[next_noop_idx].idx = next_noop_idx;
+        }
+
+        static void cleanup(void* raw) noexcept {
+            auto* st = static_cast<AsyncFileTransfer*>(raw);
+            if (!st) return;
+            if (st->fout.is_open()) {
+                st->fout.flush();
+                st->fout.close();
+            }
+            if (st->fin.is_open()) {
+                st->fin.close();
+            }
+            if (st->result) {
+                st->result->bytes_transferred.store(st->offset, std::memory_order_release);
+                if (st->total_bytes > 0) {
+                    st->result->total_bytes.store(st->total_bytes, std::memory_order_release);
+                }
+                if (st->failed) {
+                    st->result->error = st->error;
+                    st->result->state.store(2u, std::memory_order_release);
+                } else {
+                    st->result->state.store(1u, std::memory_order_release);
+                }
+            }
+            if (!st->on_complete.is_noop()) {
+                st->on_complete.store();
+            }
+            delete st;
+        }
+    };
+
+    bool MmsClientDevice::send_service_ticket(
+        uint32_t                    invoke_id,
+        const std::vector<uint8_t>& req_pdu,
+        erim::tickets::Ticket       continuation,
+        BerNode*                    resp_target,
+        bool*                       resp_ok_target
+    ) noexcept {
+        if (!m_alive.load(std::memory_order_acquire) || !m_conn) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_pending_mtx);
+            PendingReq pr{};
+            pr.kind           = PendingKind::TicketServiceCall;
+            pr.continuation   = continuation;
+            pr.resp_target    = resp_target;
+            pr.resp_ok_target = resp_ok_target;
+            m_pending[invoke_id] = std::move(pr);
+        }
+        m_in_flight.fetch_add(1, std::memory_order_relaxed);
+        if (!m_conn->send_mms_pdu(req_pdu)) {
+            std::lock_guard<std::mutex> lk(m_pending_mtx);
+            if (m_pending.erase(invoke_id) > 0) {
+                m_in_flight.fetch_sub(1, std::memory_order_relaxed);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // ── Download ISO 9506-2: FileOpen [72] -> FileRead [73] -> FileClose [74] ─
+    bool MmsClientDevice::dl_open_send(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        const uint32_t inv = self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+        auto cont = st->master_at(4u, erim::tickets::FILE_MANAGERS);
+        if (!self->send_service_ticket(inv, build_file_open_request(inv, st->remote_name, 0),
+                                       cont, &st->last_resp, &st->resp_ok)) {
+            st->fail_and_cleanup_here("Falha ao enviar FileOpenRequest", 3u);
+        }
+        return true; // cai em [3] Noop(idx=0) -> suspend até reader_loop() entregar resposta!
+    }
+
+    bool MmsClientDevice::dl_open_done(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        if (!st->resp_ok || st->last_resp.children.size() < 2) {
+            st->fail_and_cleanup_here("FileOpenResponse invalida ou erro remoto", 5u);
+            return true;
+        }
+
+        int64_t frsm64 = 0;
+        if (const auto* fid = st->last_resp.children[1].find_context(0)) {
+            decode_int64(fid->value, frsm64);
+        }
+        if (const auto* attrs = st->last_resp.children[1].find_context(1)) {
+            if (const auto* sz = attrs->find_context(0)) {
+                decode_uint64(sz->value, st->total_bytes);
+                if (st->result) {
+                    st->result->total_bytes.store(st->total_bytes, std::memory_order_release);
+                }
+            }
+        }
+        st->frsm_id   = static_cast<int32_t>(frsm64);
+        st->frsm_open = true;
+
+        std::error_code ec;
+        auto lp = std::filesystem::path(st->local_path);
+        if (lp.has_parent_path()) std::filesystem::create_directories(lp.parent_path(), ec);
+        st->fout.open(lp, std::ios::binary | std::ios::trunc);
+        if (!st->fout) {
+            st->failed = true;
+            st->error  = "Nao foi possivel criar arquivo local: " + st->local_path;
+            st->master_at(10u, erim::tickets::COMMUNICATION_MANAGERS).store();
+            return true;
+        }
+
+        // Avança para [6] dl_read_send em COMMUNICATION_MANAGERS
+        st->master_at(6u, erim::tickets::COMMUNICATION_MANAGERS).store();
+        return true;
+    }
+
+    bool MmsClientDevice::dl_read_send(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        const uint32_t inv = self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+        auto cont = st->master_at(8u, erim::tickets::FILE_MANAGERS);
+        if (!self->send_service_ticket(inv, build_file_read_request(inv, st->frsm_id),
+                                       cont, &st->last_resp, &st->resp_ok)) {
+            st->failed = true;
+            st->error  = "Falha ao enviar FileReadRequest";
+            st->master_at(10u, erim::tickets::COMMUNICATION_MANAGERS).store();
+        }
+        return true;
+    }
+
+    bool MmsClientDevice::dl_read_write(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        if (!st->resp_ok || st->last_resp.children.size() < 2) {
+            st->failed = true;
+            st->error  = "FileReadResponse invalida ou erro remoto";
+            st->master_at(10u, erim::tickets::COMMUNICATION_MANAGERS).store();
+            return true;
+        }
+
+        const auto& frr = st->last_resp.children[1];
+        if (const auto* fd = frr.find_context(0); fd && !fd->value.empty()) {
+            st->fout.write(reinterpret_cast<const char*>(fd->value.data()),
+                           static_cast<std::streamsize>(fd->value.size()));
+            st->offset += fd->value.size();
+            if (st->result) {
+                st->result->bytes_transferred.store(st->offset, std::memory_order_release);
+            }
+            if (st->progress_snap) {
+                st->progress_snap->push(st->offset, Snap::Output);
+            }
+        }
+
+        bool more = true;
+        if (const auto* mf = frr.find_context(1)) {
+            decode_bool(mf->value, more);
+        }
+
+        if (more) {
+            // Próximo bloco de 64 KB -> volta para [6] dl_read_send em COMMUNICATION_MANAGERS
+            st->master_at(6u, erim::tickets::COMMUNICATION_MANAGERS).store();
+        } else {
+            st->fout.flush();
+            st->fout.close();
+            // Terminou -> vai para [10] dl_close_send em COMMUNICATION_MANAGERS
+            st->master_at(10u, erim::tickets::COMMUNICATION_MANAGERS).store();
+        }
+        return true;
+    }
+
+    bool MmsClientDevice::dl_close_send(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        if (st->frsm_open && self->m_alive.load(std::memory_order_acquire) && self->m_conn) {
+            const uint32_t inv = self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+            self->m_conn->send_mms_pdu(build_file_close_request(inv, st->frsm_id));
+            st->frsm_open = false;
+        }
+        return true; // cai em [11] Noop(idx=11) -> dispara [0] cleanup!
+    }
+
+    bool MmsClientDevice::start_download(
+        std::string_view      remote_name,
+        const std::string&    local_path,
+        FileTransferResult*   result,
+        Snap*                 progress_snap,
+        erim::tickets::Ticket on_complete
+    ) noexcept {
+        using namespace erim::tickets;
+        if (result) {
+            result->state.store(0u, std::memory_order_release);
+            result->bytes_transferred.store(0u, std::memory_order_release);
+            result->total_bytes.store(0u, std::memory_order_release);
+            result->error.clear();
+        }
+        if (progress_snap) progress_snap->push(uint64_t{0}, Snap::Output);
+
+        const uint32_t dev_idx = erim::gallery::device_index(this);
+        if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire) || !m_conn) {
+            if (result) {
+                result->error = (dev_idx == UINT32_MAX)
+                    ? "MmsClientDevice nao registado em erim::gallery::devices"
+                    : "Cliente MMS nao conectado";
+                result->state.store(2u, std::memory_order_release);
+            }
+            return false;
+        }
+
+        auto* st = new (std::nothrow) AsyncFileTransfer();
+        if (!st) return false;
+
+        st->client        = this;
+        st->dev_idx       = dev_idx;
+        st->remote_name   = std::string(remote_name);
+        st->local_path    = local_path;
+        st->result        = result;
+        st->progress_snap = progress_snap;
+        st->on_complete   = on_complete;
+
+        const Unified_t st_arg = Unified_t::from_ptr(st);
+        auto make_param = [&]() noexcept -> Ticket {
+            return Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 0, .value = st_arg };
+        };
+        auto make_call = [&](PoolNumber p, erim::gallery::DeviceFn1 fn) noexcept -> Ticket {
+            return Ticket{
+                .head  = Ticket::Head::make(ServiceId::Device, DeviceTask::Call1, p),
+                .idx   = dev_idx,
+                .value = erim::gallery::device_fn_to_unified(fn)
+            };
+        };
+
+        // [0] cleanup, [1/3/5/7/9] param+suspend, [2/4/6/8/10] steps, [11] Noop terminador
+        st->routine[0]  = Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 0, .clean = &AsyncFileTransfer::cleanup };
+        st->routine[1]  = make_param();
+        st->routine[2]  = make_call(COMMUNICATION_MANAGERS, &MmsClientDevice::dl_open_send);
+        st->routine[3]  = make_param();
+        st->routine[4]  = make_call(FILE_MANAGERS,          &MmsClientDevice::dl_open_done);
+        st->routine[5]  = make_param();
+        st->routine[6]  = make_call(COMMUNICATION_MANAGERS, &MmsClientDevice::dl_read_send);
+        st->routine[7]  = make_param();
+        st->routine[8]  = make_call(FILE_MANAGERS,          &MmsClientDevice::dl_read_write);
+        st->routine[9]  = make_param();
+        st->routine[10] = make_call(COMMUNICATION_MANAGERS, &MmsClientDevice::dl_close_send);
+        st->routine[11] = Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 11, .value = Unified_t::zero() };
+
+        st->master_at(2u, COMMUNICATION_MANAGERS).store();
+        return true;
+    }
+
+    // ── Upload ISO 9506-2: ObtainFile [46] em blocos de 64 KB ─────────────────
+    bool MmsClientDevice::ul_read_chunk(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        constexpr size_t kChunk = 65536u;
+        if (st->chunk_buf.size() < kChunk) st->chunk_buf.resize(kChunk);
+
+        size_t to_read = (st->total_bytes > st->offset)
+            ? static_cast<size_t>(std::min<uint64_t>(kChunk, st->total_bytes - st->offset))
+            : 0u;
+        if (to_read > 0) {
+            st->fin.read(reinterpret_cast<char*>(st->chunk_buf.data()),
+                         static_cast<std::streamsize>(to_read));
+            to_read = static_cast<size_t>(st->fin.gcount());
+        }
+        st->chunk_len = to_read;
+
+        st->master_at(4u, erim::tickets::COMMUNICATION_MANAGERS).store();
+        return true;
+    }
+
+    bool MmsClientDevice::ul_send_chunk(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        const bool more    = (st->offset + st->chunk_len < st->total_bytes);
+        const uint32_t inv = self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+        auto cont = st->master_at(6u, erim::tickets::FILE_MANAGERS);
+        if (!self->send_service_ticket(
+                inv,
+                build_obtain_file_chunk_request(inv, st->remote_name, st->offset,
+                                                st->chunk_buf.data(), st->chunk_len, more),
+                cont, &st->last_resp, &st->resp_ok)) {
+            st->fail_and_cleanup_here("Falha ao enviar ObtainFile chunk", 5u);
+        }
+        return true;
+    }
+
+    bool MmsClientDevice::ul_chunk_ack(VirtualDevice* dev, Unified_t arg) noexcept {
+        auto* self = static_cast<MmsClientDevice*>(dev);
+        auto* st   = static_cast<AsyncFileTransfer*>(arg.ptr);
+        if (!self || !st) return true;
+
+        if (!st->resp_ok) {
+            st->fail_and_cleanup_here("Erro remoto no ObtainFile chunk", 7u);
+            return true;
+        }
+
+        st->offset += st->chunk_len;
+        if (st->result) {
+            st->result->bytes_transferred.store(st->offset, std::memory_order_release);
+        }
+        if (st->progress_snap) {
+            st->progress_snap->push(st->offset, Snap::Output);
+        }
+
+        if (st->offset < st->total_bytes) {
+            st->master_at(2u, erim::tickets::FILE_MANAGERS).store();
+            return true; // próximo bloco; cai em [7] Noop(idx=0) suspend!
+        }
+
+        // Concluído: fecha ficheiro e dispara cleanup na MESMA thread via [7] Noop(idx=7) (zero UAF!)
+        st->fin.close();
+        st->routine[7].idx = 7u;
+        return true;
+    }
+
+    bool MmsClientDevice::start_upload(
+        const std::string&    local_path,
+        std::string_view      remote_name,
+        FileTransferResult*   result,
+        Snap*                 progress_snap,
+        erim::tickets::Ticket on_complete
+    ) noexcept {
+        using namespace erim::tickets;
+        if (result) {
+            result->state.store(0u, std::memory_order_release);
+            result->bytes_transferred.store(0u, std::memory_order_release);
+            result->total_bytes.store(0u, std::memory_order_release);
+            result->error.clear();
+        }
+        if (progress_snap) progress_snap->push(uint64_t{0}, Snap::Output);
+
+        const uint32_t dev_idx = erim::gallery::device_index(this);
+        if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire) || !m_conn) {
+            if (result) {
+                result->error = (dev_idx == UINT32_MAX)
+                    ? "MmsClientDevice nao registado em erim::gallery::devices"
+                    : "Cliente MMS nao conectado";
+                result->state.store(2u, std::memory_order_release);
+            }
+            return false;
+        }
+
+        auto* st = new (std::nothrow) AsyncFileTransfer();
+        if (!st) return false;
+
+        st->fin.open(local_path, std::ios::binary | std::ios::ate);
+        if (!st->fin) {
+            delete st;
+            if (result) {
+                result->error = "Nao foi possivel abrir arquivo local: " + local_path;
+                result->state.store(2u, std::memory_order_release);
+            }
+            return false;
+        }
+        st->total_bytes = static_cast<uint64_t>(st->fin.tellg());
+        st->fin.seekg(0, std::ios::beg);
+        if (result) result->total_bytes.store(st->total_bytes, std::memory_order_release);
+
+        st->client        = this;
+        st->dev_idx       = dev_idx;
+        st->remote_name   = std::string(remote_name);
+        st->local_path    = local_path;
+        st->result        = result;
+        st->progress_snap = progress_snap;
+        st->on_complete   = on_complete;
+
+        const Unified_t st_arg = Unified_t::from_ptr(st);
+        auto make_param = [&]() noexcept -> Ticket {
+            return Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 0, .value = st_arg };
+        };
+        auto make_call = [&](PoolNumber p, erim::gallery::DeviceFn1 fn) noexcept -> Ticket {
+            return Ticket{
+                .head  = Ticket::Head::make(ServiceId::Device, DeviceTask::Call1, p),
+                .idx   = dev_idx,
+                .value = erim::gallery::device_fn_to_unified(fn)
+            };
+        };
+
+        // [0] cleanup, [1/3/5/7] param+suspend, [2/4/6] steps, [8] Noop terminador
+        st->routine[0] = Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 0, .clean = &AsyncFileTransfer::cleanup };
+        st->routine[1] = make_param();
+        st->routine[2] = make_call(FILE_MANAGERS,          &MmsClientDevice::ul_read_chunk);
+        st->routine[3] = make_param();
+        st->routine[4] = make_call(COMMUNICATION_MANAGERS, &MmsClientDevice::ul_send_chunk);
+        st->routine[5] = make_param();
+        st->routine[6] = make_call(FILE_MANAGERS,          &MmsClientDevice::ul_chunk_ack);
+        st->routine[7] = make_param();
+        st->routine[8] = Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 8, .value = Unified_t::zero() };
+
+        st->master_at(2u, FILE_MANAGERS).store();
+        return true;
+    }
+
     bool MmsClientDevice::try_handle_read_response_fast(const std::vector<uint8_t>& pdu) {
         // Fast zero-alloc cursor for Confirmed-ResponsePDU [1] (0xA1) containing ReadResponse [4] (0xA4)
         // or WriteResponse [5] (0xA5)
@@ -1050,7 +1508,9 @@ namespace erim::mms
         {
             std::lock_guard<std::mutex> lk(m_pending_mtx);
             auto it = m_pending.find(inv);
-            if (it == m_pending.end() || it->second.kind == PendingKind::ServiceCall) return false;
+            if (it == m_pending.end() ||
+                it->second.kind == PendingKind::ServiceCall ||
+                it->second.kind == PendingKind::TicketServiceCall) return false;
             req = std::move(it->second);
             m_pending.erase(it);
         }
@@ -1144,6 +1604,18 @@ namespace erim::mms
                     m_service_cv.notify_all();
                     continue;
                 }
+                if (req.kind == PendingKind::TicketServiceCall) {
+                    if (req.resp_target) *req.resp_target = std::move(root);
+                    if (req.resp_ok_target) *req.resp_ok_target = (req.resp_target && req.resp_target->tag == 1);
+                    m_in_flight.fetch_sub(1, std::memory_order_release);
+                }
+            }
+
+            if (req.kind == PendingKind::TicketServiceCall) {
+                if (!req.continuation.is_noop()) {
+                    req.continuation.store();
+                }
+                continue;
             }
 
             if (root.tag == 1 && root.children.size() >= 2) {
