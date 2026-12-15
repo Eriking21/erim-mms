@@ -1200,7 +1200,7 @@ namespace erim::mms
         return add_sub_var(snap);
     }
 
-    size_t MmsServerDevice::expose_from_vmd(VmdStore& vmd, Gallery& gal, uint32_t& next_snap_uid) {
+    size_t MmsServerDevice::expose_from_vmd(VmdStore& vmd, uint32_t& next_snap_uid) {
         auto leaves = vmd.snapshot_all_leaves();
         size_t count = 0;
         for (const auto& leaf : leaves) {
@@ -1221,7 +1221,7 @@ namespace erim::mms
                 case VarType::Float64: init = Unified_t::from_f64(leaf.value.f_val); break;
                 default: break;
             }
-            Snap* s = gal.resolve_or_create(
+            Snap* s = erim::gallery::resolve_or_create(
                 next_snap_uid++,
                 device_uid,
                 var_type_to_type_code(leaf.type),

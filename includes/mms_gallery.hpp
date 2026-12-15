@@ -70,9 +70,9 @@ namespace erim::mms
         erim::gallery::Snap::Pipe  pipe = erim::gallery::Snap::Output
     );
 
-    // ── MmsClientDevice : virtual_device ──────────────────────────────────────
+    // ── MmsClientDevice : VirtualDevice ───────────────────────────────────────
     // Arquitetura limpa e segregada:
-    //   1. Os 6 métodos virtuais de virtual_device ficam 100% dedicados ao ciclo
+    //   1. Os 6 métodos virtuais de VirtualDevice ficam 100% dedicados ao ciclo
     //      SCADA em tempo real (connected, ReadRequest/WriteRequest em batch no
     //      sync(), e InformationReport on-change directo para Snap::pipe[0]).
     //   2. Os serviços de protocolo MMS (Identify, GetNameList, RCB reports e
@@ -87,7 +87,7 @@ namespace erim::mms
         bool        auto_pull{true}; // false se usar apenas InformationReport
     };
 
-    class MmsClientDevice final : public erim::gallery::virtual_device {
+    class MmsClientDevice final : public erim::gallery::VirtualDevice {
        public:
         explicit MmsClientDevice(MmsClientConfig cfg);
         ~MmsClientDevice() noexcept override;
@@ -197,7 +197,7 @@ namespace erim::mms
         void reader_loop();
     };
 
-    // ── MmsServerDevice : virtual_device ──────────────────────────────────────
+    // ── MmsServerDevice : VirtualDevice ───────────────────────────────────────
     // Servidor MMS (TCP/TLS, porta estática) directamente acoplado aos Snap* da
     // Gallery:
     //   - Read [4] lê Snap::pull() -> BER directo (zero mutex de valor!)
@@ -213,7 +213,7 @@ namespace erim::mms
         std::string revision{"2.0.0"};
     };
 
-    class MmsServerDevice final : public erim::gallery::virtual_device {
+    class MmsServerDevice final : public erim::gallery::VirtualDevice {
        public:
         explicit MmsServerDevice(MmsServerConfig cfg);
         ~MmsServerDevice() noexcept override;
@@ -222,7 +222,7 @@ namespace erim::mms
         MmsServerDevice& operator=(const MmsServerDevice&) = delete;
 
         bool   expose_snap(std::string_view mms_path, erim::gallery::Snap* snap, uint32_t default_buf_tm_ms = 50) noexcept;
-        size_t expose_from_vmd(VmdStore& vmd, erim::gallery::Gallery& gal, uint32_t& next_snap_uid);
+        size_t expose_from_vmd(VmdStore& vmd, uint32_t& next_snap_uid);
 
         uint16_t bound_port() const noexcept { return m_cfg.port; }
         size_t   active_clients() const noexcept { return m_client_count.load(std::memory_order_acquire); }
