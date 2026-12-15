@@ -51,7 +51,7 @@ namespace erim::mms
         erim::gallery::Snap::Pipe target_pipe = erim::gallery::Snap::Output
     );
 
-    // Helpers de conveniência para Snaps 'VEC' (VarlenTicketHead<50>)
+    // Helpers de conveniência para Snaps 'VEC' (TicketHead)
     void publish_string_snap(
         erim::gallery::Snap*      snap,
         erim::gallery::Snap::Pipe pipe,

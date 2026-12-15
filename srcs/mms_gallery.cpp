@@ -545,26 +545,26 @@ namespace erim::mms
     void publish_string_snap(Snap* snap, Snap::Pipe pipe, std::string_view text) noexcept {
         if (!snap) return;
         if (text.empty()) {
-            snap->push(TrivialVarlen_t<const char>{}, pipe);
+            snap->push(erim::tickets::TrivialVarlen<const char>{}, pipe);
             return;
         }
-        TrivialVarlen_t<const char> vec(text.data(), text.size());
+        erim::tickets::TrivialVarlen<const char> vec(text.data(), text.size());
         snap->push(vec, pipe);
     }
 
     void publish_bytes_snap(Snap* snap, Snap::Pipe pipe, const uint8_t* data, size_t len) noexcept {
         if (!snap) return;
         if (!data || len == 0) {
-            snap->push(TrivialVarlen_t<const uint8_t>{}, pipe);
+            snap->push(erim::tickets::TrivialVarlen<const uint8_t>{}, pipe);
             return;
         }
-        TrivialVarlen_t<const uint8_t> vec(data, len);
+        erim::tickets::TrivialVarlen<const uint8_t> vec(data, len);
         snap->push(vec, pipe);
     }
 
     std::string read_string_snap(const Snap* snap, Snap::Pipe pipe) {
         if (!snap) return {};
-        auto v = snap->pull_vec<const char>(pipe);
+        auto v = snap->pull<erim::tickets::TrivialVarlen<const char>>(pipe);
         return v.begin() ? std::string(v.begin(), v.count()) : std::string{};
     }
 
