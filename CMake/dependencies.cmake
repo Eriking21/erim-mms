@@ -2,9 +2,9 @@
 # Custom CMake Module: Project Dependencies (erim_primitives, erim_tickets, erim_gallery, json)
 # ==============================================================================
 
-set(ERIM_PRIMITIVES_DIR "${PROJECT_SOURCE_DIR}/../erim_primitives" CACHE PATH "Path to erim_primitives repository")
-set(ERIM_TICKETS_DIR    "${PROJECT_SOURCE_DIR}/../erim_tickets"    CACHE PATH "Path to erim_tickets repository")
-set(ERIM_GALLERY_DIR    "${PROJECT_SOURCE_DIR}/../erim_gallery"    CACHE PATH "Path to erim_gallery repository")
+set(ERIM_PRIMITIVES_DIR "${PROJECT_SOURCE_DIR}/../erim-primitives" CACHE PATH "Path to erim_primitives repository")
+set(ERIM_TICKETS_DIR    "${PROJECT_SOURCE_DIR}/../erim-tickets"    CACHE PATH "Path to erim_tickets repository")
+set(ERIM_GALLERY_DIR    "${PROJECT_SOURCE_DIR}/../erim-gallery"    CACHE PATH "Path to erim_gallery repository")
 
 if(NOT TARGET erim::gallery)
     if(EXISTS "${ERIM_GALLERY_DIR}/CMakeLists.txt")

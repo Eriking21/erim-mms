@@ -45,7 +45,7 @@ file(GLOB_RECURSE CORE_SRCS CONFIGURE_DEPENDS
 list(FILTER CORE_SRCS INCLUDE REGEX "^srcs/.*\\.(cpp|CPP|cc|CC|cxx|CXX)$")
 list(FILTER CORE_SRCS EXCLUDE REGEX "(^|/)(main|gui_main)\\.cpp$")
 list(FILTER CORE_SRCS EXCLUDE REGEX "(^|/)gui_")
-list(FILTER CORE_SRCS EXCLUDE REGEX "(^|/)driver_")
+list(FILTER CORE_SRCS EXCLUDE REGEX "^srcs/drivers/")
 erim_filter_platform_sources(CORE_SRCS)
 
 file(GLOB_RECURSE GUI_SRCS CONFIGURE_DEPENDS
@@ -99,23 +99,25 @@ endforeach()
 # ==============================================================================
 # 3. DRIVER PLUGIN: drivers/mms.dll (contrato erim_gallery/device_plugin.hpp)
 # ==============================================================================
-add_library(mms SHARED srcs/driver_mms.cpp)
-target_link_libraries(mms PRIVATE erim_mms_core)
-erim_apply_compiler_options(mms)
-set_target_properties(mms PROPERTIES
-    PREFIX ""
-    OUTPUT_NAME "mms"
-    RUNTIME_OUTPUT_DIRECTORY "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    LIBRARY_OUTPUT_DIRECTORY "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${ERIM_RUNTIME_OUT_DIR}/drivers"
-    LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${ERIM_RUNTIME_OUT_DIR}/drivers"
-)
+include("${deps_dir}/erim_cmake_configs/build_targets.cmake")
+erim_set_build_targets("srcs/drivers")
+foreach(drv IN LISTS ERIM_BUILD_TARGETS)
+    target_link_libraries(${drv} PRIVATE erim_mms_core)
+    erim_apply_compiler_options(${drv})
+    set_target_properties(${drv} PROPERTIES
+        PREFIX ""
+        RUNTIME_OUTPUT_DIRECTORY "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        LIBRARY_OUTPUT_DIRECTORY "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        LIBRARY_OUTPUT_DIRECTORY_DEBUG "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${ERIM_RUNTIME_OUT_DIR}/drivers"
+        LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${ERIM_RUNTIME_OUT_DIR}/drivers"
+    )
+endforeach()
 install(TARGETS erim-mms-cli erim-mms-gui RUNTIME DESTINATION bin)
 
-add_custom_target(${PROJECT_NAME} DEPENDS erim-mms-cli erim-mms-gui mms)
+add_custom_target(${PROJECT_NAME} DEPENDS erim-mms-cli erim-mms-gui ${ERIM_BUILD_TARGETS})
