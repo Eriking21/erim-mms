@@ -191,31 +191,30 @@ namespace
     bool decode_ber_to_snap_pipe(
         const erim::ber::BerNode& dn,
         Snap* snap,
-        Snap::Pipe pipe
+        Snap::Pipe /*pipe*/
     ) {
         if (!snap) return false;
+        auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+        if (!dev || !dev->has_owner_key) return false;
         const TypeCode tc = snap->type;
         if (tc == TypeCode::VAR_BOOL()) {
             bool b = false;
             if (!erim::ber::decode_bool(dn.value, b)) {
                 b = (!dn.value.empty() && dn.value[0] != 0);
             }
-            snap->push(b, pipe);
-            return true;
+            return erim::gallery::submit_write(dev->owner_key, snap, b);
         }
         if (tc == TypeCode::VAR_U64() || tc == TypeCode::VAR_U32()
             || tc == TypeCode::VAR_U16() || tc == TypeCode::VAR_U8()) {
             uint64_t u = 0;
             if (!erim::ber::decode_uint64(dn.value, u)) return false;
-            snap->push(u, pipe);
-            return true;
+            return erim::gallery::submit_write(dev->owner_key, snap, u);
         }
         if (tc == TypeCode::VAR_I64() || tc == TypeCode::VAR_I32()
             || tc == TypeCode::VAR_I16() || tc == TypeCode::VAR_I8()) {
             int64_t i = 0;
             if (!erim::ber::decode_int64(dn.value, i)) return false;
-            snap->push(i, pipe);
-            return true;
+            return erim::gallery::submit_write(dev->owner_key, snap, i);
         }
         if (tc.is_vec()) {
             std::string s = erim::ber::decode_string(dn.value);
@@ -224,8 +223,7 @@ namespace
                 vec = erim::tickets::TrivialVarlen<const char>(s.data(), s.size());
                 if (!vec.ptr) return false;
             }
-            snap->push(vec, pipe);
-            return true;
+            return erim::gallery::submit_write(dev->owner_key, snap, vec);
         }
         return false;
     }
@@ -400,8 +398,8 @@ namespace
             }
 
             m_running.store(true, std::memory_order_release);
-            if (connected) {
-                connected->push(true, Snap::Output);
+            if (connected && has_owner_key) {
+                erim::gallery::submit_write(owner_key, connected, true);
             }
             m_accept_thread = std::thread([this]() { accept_loop(); });
         }
@@ -419,8 +417,8 @@ namespace
                     m_active_conn.reset();
                 }
             }
-            if (connected) {
-                connected->push(false, Snap::Output);
+            if (connected && has_owner_key) {
+                erim::gallery::submit_write(owner_key, connected, false);
             }
         }
 
@@ -625,7 +623,9 @@ namespace
                     if (m_app_connected) {
                         bool v = (!dn.value.empty() && dn.value[0] != 0);
                         if (!v) {
-                            m_app_connected->push(false, Snap::Input);
+                            if (auto* app_dev = erim::gallery::find_device(0u)) {
+                                app_dev->request_connect(false);
+                            }
                         }
                         results[i] = -1;
                     }
@@ -635,7 +635,7 @@ namespace
                     if (connected) {
                         bool v = (!dn.value.empty() && dn.value[0] != 0);
                         if (!v) {
-                            connected->push(false, Snap::Input);
+                            request_connect(false);
                         }
                         results[i] = -1;
                     }
@@ -784,8 +784,8 @@ namespace
             m_connecting.store(false, std::memory_order_release);
             m_need_initial_snapshot = true;
 
-            if (connected) {
-                connected->push(true, Snap::Output);
+            if (connected && has_owner_key) {
+                erim::gallery::submit_write(owner_key, connected, true);
             }
 
             m_reader_thread = std::thread([this]() { reader_loop(); });
@@ -961,8 +961,8 @@ namespace
             }
             m_in_flight.store(0, std::memory_order_release);
 
-            if (connected) {
-                connected->push(false, Snap::Output);
+            if (connected && has_owner_key) {
+                erim::gallery::submit_write(owner_key, connected, false);
             }
         }
 
@@ -1017,9 +1017,7 @@ namespace
                                     m_close_requested.store(
                                         true, std::memory_order_release
                                     );
-                                    if (connected) {
-                                        connected->push(false, Snap::Input);
-                                    }
+                                    request_connect(false);
                                 }
                             }
                         }
@@ -1030,8 +1028,8 @@ namespace
             // Se a ligacao caiu externamente sem pedido previo, reflete no
             // estado real `connected` (nao e apenas uma variavel!)
             m_alive.store(false, std::memory_order_release);
-            if (connected) {
-                connected->push(false, Snap::Output);
+            if (connected && has_owner_key) {
+                erim::gallery::submit_write(owner_key, connected, false);
             }
         }
     };

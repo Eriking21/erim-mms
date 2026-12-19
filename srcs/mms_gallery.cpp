@@ -133,6 +133,13 @@ namespace erim::mms
             out.insert(out.end(), raw + start, raw + 8);
         }
 
+        inline bool mms_write_snap_u(const Snap* snap, Unified_t u) noexcept {
+            if (!snap) return false;
+            auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+            if (!dev || !dev->has_owner_key) return false;
+            return erim::gallery::submit_write(dev->owner_key, snap, u);
+        }
+
         // Zero-alloc scalar BER encoder directly onto a reused flat buffer!
         inline void append_snap_ber_fast(const Snap* snap, std::vector<uint8_t>& out) {
             if (!snap) {
@@ -141,7 +148,7 @@ namespace erim::mms
                 out.insert(out.end(), err_tlv, err_tlv + 3);
                 return;
             }
-            const Unified_t val = snap->pipe[Snap::Output].load(std::memory_order_acquire);
+            const Unified_t val = snap->pull();
             switch (snap->type.raw()) {
                 case TypeCode::VAR_F64().raw(): {
                     const uint64_t bits = std::bit_cast<uint64_t>(val.f64);
@@ -193,19 +200,16 @@ namespace erim::mms
                 case TypeCode::VAR_F64().raw(): {
                     double dv = 0.0;
                     if (tag != 7 || !decode_float_mms_raw(p, n, dv)) return false;
-                    snap->pipe[Snap::Output].store(Unified_t::from_f64(dv), std::memory_order_release);
-                    return true;
+                    return mms_write_snap_u(snap, Unified_t::from_f64(dv));
                 }
                 case TypeCode::VAR_F32().raw(): {
                     double dv = 0.0;
                     if (tag != 7 || !decode_float_mms_raw(p, n, dv)) return false;
-                    snap->pipe[Snap::Output].store(Unified_t::from_f32(static_cast<float>(dv)), std::memory_order_release);
-                    return true;
+                    return mms_write_snap_u(snap, Unified_t::from_f32((float)dv));
                 }
                 case TypeCode::VAR_BOOL().raw(): {
                     if (tag != 3 || n == 0) return false;
-                    snap->pipe[Snap::Output].store(Unified_t::from_u8(p[0] != 0 ? 1u : 0u), std::memory_order_release);
-                    return true;
+                    return mms_write_snap_u(snap, Unified_t::from_u8(p[0] != 0 ? 1u : 0u));
                 }
                 case TypeCode::VAR_I8().raw():
                 case TypeCode::VAR_I16().raw():
@@ -214,12 +218,11 @@ namespace erim::mms
                     int64_t iv = 0;
                     if ((tag != 5 && tag != 6) || !decode_i64_raw(p, n, iv)) return false;
                     Unified_t u = Unified_t::zero();
-                    if (snap->type == TypeCode::VAR_I8())       u = Unified_t::from_i8(static_cast<int8_t>(iv));
-                    else if (snap->type == TypeCode::VAR_I16()) u = Unified_t::from_i16(static_cast<int16_t>(iv));
-                    else if (snap->type == TypeCode::VAR_I32()) u = Unified_t::from_i32(static_cast<int32_t>(iv));
+                    if (snap->type == TypeCode::VAR_I8())       u = Unified_t::from_i8((int8_t)iv);
+                    else if (snap->type == TypeCode::VAR_I16()) u = Unified_t::from_i16((int16_t)iv);
+                    else if (snap->type == TypeCode::VAR_I32()) u = Unified_t::from_i32((int32_t)iv);
                     else                                        u = Unified_t::from_i64(iv);
-                    snap->pipe[Snap::Output].store(u, std::memory_order_release);
-                    return true;
+                    return mms_write_snap_u(snap, u);
                 }
                 case TypeCode::VAR_U8().raw():
                 case TypeCode::VAR_U16().raw():
@@ -228,12 +231,11 @@ namespace erim::mms
                     uint64_t uv = 0;
                     if ((tag != 6 && tag != 5) || !decode_u64_raw(p, n, uv)) return false;
                     Unified_t u = Unified_t::zero();
-                    if (snap->type == TypeCode::VAR_U8())       u = Unified_t::from_u8(static_cast<uint8_t>(uv));
-                    else if (snap->type == TypeCode::VAR_U16()) u = Unified_t::from_u16(static_cast<uint16_t>(uv));
-                    else if (snap->type == TypeCode::VAR_U32()) u = Unified_t::from_u32(static_cast<uint32_t>(uv));
+                    if (snap->type == TypeCode::VAR_U8())       u = Unified_t::from_u8((uint8_t)uv);
+                    else if (snap->type == TypeCode::VAR_U16()) u = Unified_t::from_u16((uint16_t)uv);
+                    else if (snap->type == TypeCode::VAR_U32()) u = Unified_t::from_u32((uint32_t)uv);
                     else                                        u = Unified_t::from_u64(uv);
-                    snap->pipe[Snap::Output].store(u, std::memory_order_release);
-                    return true;
+                    return mms_write_snap_u(snap, u);
                 }
                 case TypeCode::VEC_OCTET().raw():
                 case TypeCode::VEC_U8().raw():
@@ -457,7 +459,7 @@ namespace erim::mms
             append_null(ber_out, TagClass::Context, 0);
             return;
         }
-        const Unified_t val = snap->pipe[pipe].load(std::memory_order_acquire);
+        const Unified_t val = snap->pull(pipe);
         encode_unified_to_ber(type_code_to_var_type(snap->type), val, ber_out);
     }
 
@@ -469,8 +471,7 @@ namespace erim::mms
             case VarType::Bool: {
                 bool b = false;
                 if (dn.tag != 3 || !decode_bool(dn.value, b)) return false;
-                snap->pipe[target_pipe].store(Unified_t::from_u8(b ? 1u : 0u), std::memory_order_release);
-                return true;
+                return mms_write_snap_u(snap, Unified_t::from_u8(b ? 1u : 0u));
             }
             case VarType::Int8:
             case VarType::Int16:
@@ -479,12 +480,11 @@ namespace erim::mms
                 int64_t iv = 0;
                 if ((dn.tag != 5 && dn.tag != 6) || !decode_int64(dn.value, iv)) return false;
                 Unified_t u = Unified_t::zero();
-                if (vt == VarType::Int8)       u = Unified_t::from_i8(static_cast<int8_t>(iv));
-                else if (vt == VarType::Int16) u = Unified_t::from_i16(static_cast<int16_t>(iv));
-                else if (vt == VarType::Int32) u = Unified_t::from_i32(static_cast<int32_t>(iv));
+                if (vt == VarType::Int8)       u = Unified_t::from_i8((int8_t)iv);
+                else if (vt == VarType::Int16) u = Unified_t::from_i16((int16_t)iv);
+                else if (vt == VarType::Int32) u = Unified_t::from_i32((int32_t)iv);
                 else                           u = Unified_t::from_i64(iv);
-                snap->pipe[target_pipe].store(u, std::memory_order_release);
-                return true;
+                return mms_write_snap_u(snap, u);
             }
             case VarType::UInt8:
             case VarType::UInt16:
@@ -493,24 +493,21 @@ namespace erim::mms
                 uint64_t uv = 0;
                 if ((dn.tag != 6 && dn.tag != 5) || !decode_uint64(dn.value, uv)) return false;
                 Unified_t u = Unified_t::zero();
-                if (vt == VarType::UInt8)       u = Unified_t::from_u8(static_cast<uint8_t>(uv));
-                else if (vt == VarType::UInt16) u = Unified_t::from_u16(static_cast<uint16_t>(uv));
-                else if (vt == VarType::UInt32) u = Unified_t::from_u32(static_cast<uint32_t>(uv));
+                if (vt == VarType::UInt8)       u = Unified_t::from_u8((uint8_t)uv);
+                else if (vt == VarType::UInt16) u = Unified_t::from_u16((uint16_t)uv);
+                else if (vt == VarType::UInt32) u = Unified_t::from_u32((uint32_t)uv);
                 else                            u = Unified_t::from_u64(uv);
-                snap->pipe[target_pipe].store(u, std::memory_order_release);
-                return true;
+                return mms_write_snap_u(snap, u);
             }
             case VarType::Float32: {
                 double dv = 0.0;
                 if (dn.tag != 7 || !decode_float_mms(dn.value, dv)) return false;
-                snap->pipe[target_pipe].store(Unified_t::from_f32(static_cast<float>(dv)), std::memory_order_release);
-                return true;
+                return mms_write_snap_u(snap, Unified_t::from_f32((float)dv));
             }
             case VarType::Float64: {
                 double dv = 0.0;
                 if (dn.tag != 7 || !decode_float_mms(dn.value, dv)) return false;
-                snap->pipe[target_pipe].store(Unified_t::from_f64(dv), std::memory_order_release);
-                return true;
+                return mms_write_snap_u(snap, Unified_t::from_f64(dv));
             }
             case VarType::BitString: {
                 std::vector<bool> bits;
@@ -542,24 +539,28 @@ namespace erim::mms
         }
     }
 
-    void publish_string_snap(Snap* snap, Snap::Pipe pipe, std::string_view text) noexcept {
+    void publish_string_snap(Snap* snap, Snap::Pipe /*pipe*/, std::string_view text) noexcept {
         if (!snap) return;
+        auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+        if (!dev || !dev->has_owner_key) return;
         if (text.empty()) {
-            snap->push(erim::tickets::TrivialVarlen<const char>{}, pipe);
+            erim::gallery::submit_write(dev->owner_key, snap, erim::tickets::TrivialVarlen<const char>{});
             return;
         }
         erim::tickets::TrivialVarlen<const char> vec(text.data(), text.size());
-        snap->push(vec, pipe);
+        erim::gallery::submit_write(dev->owner_key, snap, vec);
     }
 
-    void publish_bytes_snap(Snap* snap, Snap::Pipe pipe, const uint8_t* data, size_t len) noexcept {
+    void publish_bytes_snap(Snap* snap, Snap::Pipe /*pipe*/, const uint8_t* data, size_t len) noexcept {
         if (!snap) return;
+        auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+        if (!dev || !dev->has_owner_key) return;
         if (!data || len == 0) {
-            snap->push(erim::tickets::TrivialVarlen<const uint8_t>{}, pipe);
+            erim::gallery::submit_write(dev->owner_key, snap, erim::tickets::TrivialVarlen<const uint8_t>{});
             return;
         }
         erim::tickets::TrivialVarlen<const uint8_t> vec(data, len);
-        snap->push(vec, pipe);
+        erim::gallery::submit_write(dev->owner_key, snap, vec);
     }
 
     std::string read_string_snap(const Snap* snap, Snap::Pipe pipe) {
@@ -657,8 +658,8 @@ namespace erim::mms
         m_conn = std::move(conn);
         m_alive.store(true, std::memory_order_release);
         m_connecting.store(false, std::memory_order_release);
-        if (connected) {
-            connected->push(true, Snap::Output);
+        if (connected && has_owner_key) {
+            erim::gallery::submit_write(owner_key, connected, true);
         }
 
         m_reader_thread = std::thread(&MmsClientDevice::reader_loop, this);
@@ -695,8 +696,8 @@ namespace erim::mms
         m_in_flight.store(0, std::memory_order_release);
         m_queued_reads.clear();
         m_queued_writes.clear();
-        if (connected) {
-            connected->push(false, Snap::Output);
+        if (connected && has_owner_key) {
+            erim::gallery::submit_write(owner_key, connected, false);
         }
     }
 
@@ -922,7 +923,7 @@ namespace erim::mms
         Snap*              progress_snap
     ) {
         bytes_out = 0;
-        if (progress_snap) progress_snap->push(uint64_t{0}, Snap::Output);
+        if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
         const uint32_t inv_open = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
         BerNode open_resp;
@@ -966,7 +967,7 @@ namespace erim::mms
             if (const auto* fd = frr.find_context(0); fd && !fd->value.empty()) {
                 fout.write(reinterpret_cast<const char*>(fd->value.data()), static_cast<std::streamsize>(fd->value.size()));
                 bytes_out += fd->value.size();
-                if (progress_snap) progress_snap->push(bytes_out, Snap::Output);
+                if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(bytes_out));
             }
             bool more = true;
             if (const auto* mf = frr.find_context(1)) decode_bool(mf->value, more);
@@ -989,7 +990,7 @@ namespace erim::mms
         Snap*              progress_snap
     ) {
         bytes_out = 0;
-        if (progress_snap) progress_snap->push(uint64_t{0}, Snap::Output);
+        if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
         std::ifstream fin(local_path, std::ios::binary | std::ios::ate);
         if (!fin) {
@@ -1023,7 +1024,7 @@ namespace erim::mms
             }
             offset += to_read;
             bytes_out = offset;
-            if (progress_snap) progress_snap->push(bytes_out, Snap::Output);
+            if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(bytes_out));
         } while (offset < total_sz);
 
         return true;
@@ -1232,7 +1233,7 @@ namespace erim::mms
                 st->result->bytes_transferred.store(st->offset, std::memory_order_release);
             }
             if (st->progress_snap) {
-                st->progress_snap->push(st->offset, Snap::Output);
+                mms_write_snap_u(st->progress_snap, Unified_t::from_u64(st->offset));
             }
         }
 
@@ -1280,7 +1281,7 @@ namespace erim::mms
             result->total_bytes.store(0u, std::memory_order_release);
             result->error.clear();
         }
-        if (progress_snap) progress_snap->push(uint64_t{0}, Snap::Output);
+        if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
         const uint32_t dev_idx = erim::gallery::device_index(this);
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire) || !m_conn) {
@@ -1390,7 +1391,7 @@ namespace erim::mms
             st->result->bytes_transferred.store(st->offset, std::memory_order_release);
         }
         if (st->progress_snap) {
-            st->progress_snap->push(st->offset, Snap::Output);
+            mms_write_snap_u(st->progress_snap, Unified_t::from_u64(st->offset));
         }
 
         if (st->offset < st->total_bytes) {
@@ -1418,7 +1419,7 @@ namespace erim::mms
             result->total_bytes.store(0u, std::memory_order_release);
             result->error.clear();
         }
-        if (progress_snap) progress_snap->push(uint64_t{0}, Snap::Output);
+        if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
         const uint32_t dev_idx = erim::gallery::device_index(this);
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire) || !m_conn) {
@@ -1641,8 +1642,8 @@ namespace erim::mms
 
         m_alive.store(false, std::memory_order_release);
         m_service_cv.notify_all();
-        if (connected) {
-            connected->push(false, Snap::Output);
+        if (connected && has_owner_key) {
+            erim::gallery::submit_write(owner_key, connected, false);
         }
     }
 
@@ -1720,8 +1721,8 @@ namespace erim::mms
             m_running.store(false, std::memory_order_release);
             return;
         }
-        if (connected) {
-            connected->push(true, Snap::Output);
+        if (connected && has_owner_key) {
+            erim::gallery::submit_write(owner_key, connected, true);
         }
         m_accept_thread = std::thread(&MmsServerDevice::accept_loop, this);
     }
@@ -1747,8 +1748,8 @@ namespace erim::mms
             std::lock_guard<std::mutex> lk(m_sessions_mtx);
             m_sessions.clear();
         }
-        if (connected) {
-            connected->push(false, Snap::Output);
+        if (connected && has_owner_key) {
+            erim::gallery::submit_write(owner_key, connected, false);
         }
     }
 
@@ -2115,7 +2116,6 @@ namespace erim::mms
                         continue;
                     }
                     if (decode_ber_to_snap(dn, ev->snap, Snap::Output)) {
-                        ev->snap->push(ev->snap->pull());
                         ev->version.fetch_add(1, std::memory_order_release);
                         write_results.push_back(-1);
                     } else {
