@@ -365,13 +365,10 @@ namespace
         return fd;
     }
 
-    // ── Base comum interna para despachar pending_count & peer_close ──────────
+    // ── Base comum interna sem vtable nem RTTI ───────────────────────────────
     class MmsScadaDeviceBase : public VirtualDevice {
        public:
-        virtual uint32_t pending_count() const noexcept { return 0; }
-        virtual bool     send_peer_close(bool /*close_peer_app*/) noexcept {
-            return false;
-        }
+        uint8_t mms_role{0u}; // 0 = ConfigServer, 1 = MasterClient
     };
 
     // =========================================================================
@@ -383,12 +380,14 @@ namespace
        public:
         MmsConfigServerDevice(MmsPairParams pair, Snap* app_conn)
             : m_pair(std::move(pair)), m_app_connected(app_conn) {
+            mms_role = 0u;
+            bind_device<MmsConfigServerDevice>();
             erim::net::init_network();
         }
 
-        ~MmsConfigServerDevice() noexcept override { disconnect(); }
+        ~MmsConfigServerDevice() noexcept { disconnect(); }
 
-        void connect() override {
+        void connect() {
             if (m_running.load(std::memory_order_acquire)) return;
 
             std::string err;
@@ -404,7 +403,7 @@ namespace
             m_accept_thread = std::thread([this]() { accept_loop(); });
         }
 
-        void disconnect() override {
+        void disconnect() {
             m_running.store(false, std::memory_order_release);
             erim::net::close_socket(m_listen_fd);
             if (m_accept_thread.joinable()) {
@@ -422,14 +421,14 @@ namespace
             }
         }
 
-        void pull(SelfEntry*) override {}
-        void push(SelfEntry*, Unified_t) override {}
-        void push(SubEntry*, Unified_t) override {}
-        void sync() override {}
+        void pull(SelfEntry*) {}
+        void push(SelfEntry*, Unified_t) {}
+        void push(SubEntry*, Unified_t) {}
+        void sync() {}
 
         // Solicita fecho cooperativo ao master_device (pedido ao dono, sem
         // bloquear esperando resposta) via InformationReport MMS!
-        bool send_peer_close(bool close_peer_app) noexcept override {
+        bool send_peer_close(bool close_peer_app) noexcept {
             std::shared_ptr<MmsConnection> conn;
             {
                 std::lock_guard<std::mutex> lk(m_sess_mtx);
@@ -730,16 +729,18 @@ namespace
        public:
         explicit MmsMasterClientDevice(MmsPairParams pair)
             : m_pair(std::move(pair)) {
+            mms_role = 1u;
+            bind_device<MmsMasterClientDevice>();
             erim::net::init_network();
         }
 
-        ~MmsMasterClientDevice() noexcept override { force_close_now(); }
+        ~MmsMasterClientDevice() noexcept { force_close_now(); }
 
-        uint32_t pending_count() const noexcept override {
+        uint32_t pending_count() const noexcept {
             return m_in_flight.load(std::memory_order_acquire);
         }
 
-        void connect() override {
+        void connect() {
             if (m_alive.load(std::memory_order_acquire)
                 || m_connecting.load(std::memory_order_acquire)) {
                 return;
@@ -794,16 +795,16 @@ namespace
         // Pedido cooperativo vs ordem:
         // Se ainda existem pending requests em voo, guarda flag e aguarda
         // drenar antes de fechar; se in_flight == 0, fecha imediatamente.
-        void disconnect() override {
+        void disconnect() {
             m_close_requested.store(true, std::memory_order_release);
             if (m_in_flight.load(std::memory_order_acquire) == 0u) {
                 force_close_now();
             }
         }
 
-        void pull(SelfEntry*) override {}
+        void pull(SelfEntry*) {}
 
-        void push(SelfEntry* entry, Unified_t in) override {
+        void push(SelfEntry* entry, Unified_t in) {
             if (!entry || !entry->snap) return;
             for (auto& kv : m_queued_writes) {
                 if (kv.first == entry) {
@@ -814,9 +815,9 @@ namespace
             m_queued_writes.emplace_back(entry, in);
         }
 
-        void push(SubEntry*, Unified_t) override {}
+        void push(SubEntry*, Unified_t) {}
 
-        void sync() override {
+        void sync() {
             if (!m_alive.load(std::memory_order_acquire) || !m_conn) {
                 if (m_close_requested.load(std::memory_order_acquire)
                     && m_in_flight.load(std::memory_order_acquire) == 0u) {
@@ -1083,9 +1084,11 @@ namespace
     }
 
     uint32_t mms_pending_count(const VirtualDevice* dev) noexcept {
-        if (!dev) return 0;
-        const auto* base = dynamic_cast<const MmsScadaDeviceBase*>(dev);
-        return base ? base->pending_count() : 0u;
+        if (!dev) return 0u;
+        const auto* base = (const MmsScadaDeviceBase*)dev;
+        return (base->mms_role == 1u)
+            ? ((const MmsMasterClientDevice*)base)->pending_count()
+            : 0u;
     }
 
     bool mms_request_peer_close(
@@ -1093,8 +1096,10 @@ namespace
         bool close_peer_app
     ) noexcept {
         if (!dev) return false;
-        auto* base = dynamic_cast<MmsScadaDeviceBase*>(dev);
-        return base ? base->send_peer_close(close_peer_app) : false;
+        auto* base = (MmsScadaDeviceBase*)dev;
+        return (base->mms_role == 0u)
+            ? ((MmsConfigServerDevice*)base)->send_peer_close(close_peer_app)
+            : false;
     }
 
     const DevicePresetDesc kMmsPresets[] = {

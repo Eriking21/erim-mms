@@ -573,7 +573,9 @@ namespace erim::mms
     // MmsClientDevice
     // =========================================================================
     MmsClientDevice::MmsClientDevice(MmsClientConfig cfg)
-        : m_cfg(std::move(cfg)) {}
+        : m_cfg(std::move(cfg)) {
+        bind_device<MmsClientDevice>();
+    }
 
     MmsClientDevice::~MmsClientDevice() noexcept {
         disconnect();
@@ -1651,7 +1653,9 @@ namespace erim::mms
     // MmsServerDevice
     // =========================================================================
     MmsServerDevice::MmsServerDevice(MmsServerConfig cfg)
-        : m_cfg(std::move(cfg)) {}
+        : m_cfg(std::move(cfg)) {
+        bind_device<MmsServerDevice>();
+    }
 
     MmsServerDevice::~MmsServerDevice() noexcept {
         disconnect();

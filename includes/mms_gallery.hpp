@@ -90,7 +90,7 @@ namespace erim::mms
     class MmsClientDevice final : public erim::gallery::VirtualDevice {
        public:
         explicit MmsClientDevice(MmsClientConfig cfg);
-        ~MmsClientDevice() noexcept override;
+        ~MmsClientDevice() noexcept;
 
         MmsClientDevice(const MmsClientDevice&)            = delete;
         MmsClientDevice& operator=(const MmsClientDevice&) = delete;
@@ -105,13 +105,13 @@ namespace erim::mms
         uint32_t in_flight_count() const noexcept { return m_in_flight.load(std::memory_order_acquire); }
         void     set_auto_pull(bool en) noexcept { m_cfg.auto_pull = en; }
 
-        // ── Os 6 hooks virtuais dedicados à Gallery (ZERO poluição de filesystem)
-        void connect() override;
-        void disconnect() override;
-        void pull(erim::gallery::SelfEntry* entry) override;
-        void push(erim::gallery::SelfEntry* entry, erim::gallery::Unified_t in) override;
-        void push(erim::gallery::SubEntry*  sub,   erim::gallery::Unified_t out) override;
-        void sync() override;
+        // ── Os 6 hooks dedicados à Gallery (0 vtables!)
+        void connect();
+        void disconnect();
+        void pull(erim::gallery::SelfEntry* entry);
+        void push(erim::gallery::SelfEntry* entry, erim::gallery::Unified_t in);
+        void push(erim::gallery::SubEntry*  sub,   erim::gallery::Unified_t out);
+        void sync();
 
         // ── Métodos próprios de protocolo MMS (sobre a mesma associação TCP/TLS)
         bool identify(ClientIdentifyInfo& out, std::string& err_out, int timeout_ms = 5000);
@@ -263,7 +263,7 @@ namespace erim::mms
     class MmsServerDevice final : public erim::gallery::VirtualDevice {
        public:
         explicit MmsServerDevice(MmsServerConfig cfg);
-        ~MmsServerDevice() noexcept override;
+        ~MmsServerDevice() noexcept;
 
         MmsServerDevice(const MmsServerDevice&)            = delete;
         MmsServerDevice& operator=(const MmsServerDevice&) = delete;
@@ -274,13 +274,13 @@ namespace erim::mms
         uint16_t bound_port() const noexcept { return m_cfg.port; }
         size_t   active_clients() const noexcept { return m_client_count.load(std::memory_order_acquire); }
 
-        // Os 6 hooks virtuais dedicados à Gallery
-        void connect() override;
-        void disconnect() override;
-        void pull(erim::gallery::SelfEntry* entry) override;
-        void push(erim::gallery::SelfEntry* entry, erim::gallery::Unified_t in) override;
-        void push(erim::gallery::SubEntry*  sub,   erim::gallery::Unified_t out) override;
-        void sync() override;
+        // Os 6 hooks dedicados à Gallery (0 vtables!)
+        void connect();
+        void disconnect();
+        void pull(erim::gallery::SelfEntry* entry);
+        void push(erim::gallery::SelfEntry* entry, erim::gallery::Unified_t in);
+        void push(erim::gallery::SubEntry*  sub,   erim::gallery::Unified_t out);
+        void sync();
 
        private:
         struct ExposedVar {
