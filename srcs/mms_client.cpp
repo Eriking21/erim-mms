@@ -17,8 +17,7 @@ namespace erim::mms
     }
 
     void MmsClient::set_report_callback(ReportCallback cb) {
-        std::lock_guard<std::mutex> lock(m_cb_mtx);
-        m_report_cb = std::move(cb);
+        m_cb_actor.exec([&]() { m_report_cb = std::move(cb); });
     }
 
     bool MmsClient::connect(std::string_view host, uint16_t port, bool use_tls, std::string& err_out) {
@@ -57,26 +56,59 @@ namespace erim::mms
         return true;
     }
 
+    void MmsClient::sweep_pending_timeouts(uint64_t now_ms) {
+        for (auto& slot : m_pending_slots) {
+            if (slot.state.load(std::memory_order_acquire) != kSlotWaiting) continue;
+            const uint64_t dl = slot.deadline_ms.load(std::memory_order_acquire);
+            if (dl == 0 || now_ms < dl) continue;
+            uint32_t expected = kSlotWaiting;
+            if (!slot.state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+                continue;
+            }
+            const uint64_t dl2 = slot.deadline_ms.load(std::memory_order_acquire);
+            if (dl2 == 0 || now_ms < dl2) {
+                slot.state.store(kSlotWaiting, std::memory_order_release);
+                slot.state.notify_one();
+                continue;
+            }
+            slot.state.store(kSlotTimedOut, std::memory_order_release);
+            slot.state.notify_one();
+        }
+    }
+
+    void MmsClient::fail_all_pending() {
+        for (auto& slot : m_pending_slots) {
+            uint32_t expected = kSlotWaiting;
+            if (slot.state.compare_exchange_strong(expected, kSlotClosed, std::memory_order_acq_rel)) {
+                slot.state.notify_one();
+            }
+        }
+    }
+
     void MmsClient::disconnect() {
-        if (m_connected.exchange(false, std::memory_order_acq_rel)) {
+        if (m_connected.exchange(false, std::memory_order_seq_cst)) {
             if (m_conn) {
                 m_conn->send_mms_pdu(build_conclude_request());
                 m_conn->close();
             }
         }
+        fail_all_pending();
         if (m_reader_thread.joinable()) m_reader_thread.join();
+        fail_all_pending();
         m_conn.reset();
-        {
-            std::lock_guard<std::mutex> lock(m_resp_mtx);
-            m_responses.clear();
-        }
-        m_resp_cv.notify_all();
     }
 
     void MmsClient::reader_loop() {
+        uint64_t last_sweep_ms = VmdStore::steady_now_ms();
         while (m_connected.load(std::memory_order_acquire)) {
-            int pr = m_conn->poll_readable(100);
+            int pr = m_conn->poll_readable(25);
             if (pr < 0) break;
+
+            const uint64_t now_ms = VmdStore::steady_now_ms();
+            if (pr == 0 || (now_ms - last_sweep_ms) >= 25u) {
+                sweep_pending_timeouts(now_ms);
+                last_sweep_ms = now_ms;
+            }
             if (pr == 0) continue;
 
             std::vector<uint8_t> pdu;
@@ -90,11 +122,7 @@ namespace erim::mms
             if (root.tag == 3) {
                 std::vector<std::pair<std::string, BerNode>> items;
                 if (parse_information_report(root, items)) {
-                    ReportCallback cb;
-                    {
-                        std::lock_guard<std::mutex> lock(m_cb_mtx);
-                        cb = m_report_cb;
-                    }
+                    ReportCallback cb = m_cb_actor.exec([&]() { return m_report_cb; });
                     if (cb) {
                         for (const auto& [path, dn] : items) {
                             nlohmann::json j;
@@ -108,17 +136,32 @@ namespace erim::mms
 
             // Confirmed-ResponsePDU [1] or Confirmed-ErrorPDU [2]
             if ((root.tag == 1 || root.tag == 2) && !root.children.empty()) {
-                uint64_t inv = 0;
-                decode_uint64(root.children[0].value, inv);
-                {
-                    std::lock_guard<std::mutex> lock(m_resp_mtx);
-                    m_responses[static_cast<uint32_t>(inv)] = std::move(root);
+                uint64_t inv64 = 0;
+                decode_uint64(root.children[0].value, inv64);
+                const uint32_t inv   = static_cast<uint32_t>(inv64);
+                const size_t   start = inv & (kMaxPendingSlots - 1u);
+                for (size_t i = 0; i < kMaxPendingSlots; ++i) {
+                    auto& slot = m_pending_slots[(start + i) & (kMaxPendingSlots - 1u)];
+                    if (slot.state.load(std::memory_order_acquire) != kSlotWaiting) continue;
+                    if (slot.invoke_id.load(std::memory_order_acquire) != inv) continue;
+                    uint32_t expected = kSlotWaiting;
+                    if (!slot.state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+                        continue;
+                    }
+                    if (slot.invoke_id.load(std::memory_order_acquire) != inv) {
+                        slot.state.store(kSlotWaiting, std::memory_order_release);
+                        slot.state.notify_one();
+                        continue;
+                    }
+                    slot.resp = std::move(root);
+                    slot.state.store(kSlotReady, std::memory_order_release);
+                    slot.state.notify_one();
+                    break;
                 }
-                m_resp_cv.notify_all();
             }
         }
-        m_connected.store(false, std::memory_order_release);
-        m_resp_cv.notify_all();
+        m_connected.store(false, std::memory_order_seq_cst);
+        fail_all_pending();
     }
 
     bool MmsClient::send_and_wait(
@@ -132,22 +175,74 @@ namespace erim::mms
             err_out = "Cliente nao conectado";
             return false;
         }
+
+        // Claim a slot in the lock-free FlatTable before sending
+        PendingSlot* claimed = nullptr;
+        const size_t start   = invoke_id & (kMaxPendingSlots - 1u);
+        for (size_t i = 0; i < kMaxPendingSlots; ++i) {
+            auto&    slot     = m_pending_slots[(start + i) & (kMaxPendingSlots - 1u)];
+            uint32_t expected = kSlotFree;
+            if (slot.state.compare_exchange_strong(expected, kSlotClaiming, std::memory_order_acq_rel)) {
+                claimed = &slot;
+                break;
+            }
+        }
+        if (!claimed) {
+            err_out = "Limite de requisicoes MMS simultaneas excedido";
+            return false;
+        }
+
+        const uint64_t now_ms   = VmdStore::steady_now_ms();
+        const uint64_t wait_ms  = (timeout_ms > 0) ? static_cast<uint64_t>(timeout_ms) : 1u;
+        claimed->invoke_id.store(invoke_id, std::memory_order_relaxed);
+        claimed->deadline_ms.store(now_ms + wait_ms, std::memory_order_relaxed);
+        claimed->resp = BerNode{};
+        claimed->state.store(kSlotWaiting, std::memory_order_seq_cst);
+
+        auto cancel_slot = [&]() {
+            uint32_t expected = kSlotWaiting;
+            if (!claimed->state.compare_exchange_strong(expected, kSlotFree, std::memory_order_acq_rel)) {
+                uint32_t st = claimed->state.load(std::memory_order_acquire);
+                while (st == kSlotDelivering) {
+                    claimed->state.wait(st, std::memory_order_acquire);
+                    st = claimed->state.load(std::memory_order_acquire);
+                }
+                claimed->resp = BerNode{};
+                claimed->state.store(kSlotFree, std::memory_order_release);
+            }
+        };
+
+        if (!m_connected.load(std::memory_order_seq_cst)) {
+            cancel_slot();
+            err_out = "Conexao MMS encerrada";
+            return false;
+        }
+
         if (!m_conn->send_mms_pdu(req_pdu)) {
+            cancel_slot();
             err_out = "Falha ao enviar PDU MMS";
             return false;
         }
 
-        std::unique_lock<std::mutex> lock(m_resp_mtx);
-        bool got = m_resp_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]() {
-            return m_responses.count(invoke_id) > 0 || !m_connected.load(std::memory_order_acquire);
-        });
-        auto it = m_responses.find(invoke_id);
-        if (!got || it == m_responses.end()) {
-            err_out = m_connected.load() ? "Timeout aguardando resposta MMS" : "Conexao MMS encerrada";
+        // Passive wait via C++20 std::atomic<uint32_t>::wait (zero polling)
+        uint32_t st = claimed->state.load(std::memory_order_acquire);
+        while (st == kSlotWaiting || st == kSlotDelivering) {
+            claimed->state.wait(st, std::memory_order_acquire);
+            st = claimed->state.load(std::memory_order_acquire);
+        }
+
+        if (st != kSlotReady) {
+            claimed->resp = BerNode{};
+            claimed->state.store(kSlotFree, std::memory_order_release);
+            err_out = (st == kSlotTimedOut && m_connected.load(std::memory_order_acquire))
+                          ? "Timeout aguardando resposta MMS"
+                          : "Conexao MMS encerrada";
             return false;
         }
-        resp_out = std::move(it->second);
-        m_responses.erase(it);
+
+        resp_out      = std::move(claimed->resp);
+        claimed->resp = BerNode{};
+        claimed->state.store(kSlotFree, std::memory_order_release);
 
         if (resp_out.tag == 2) {
             std::string detail = "Confirmed-ErrorPDU retornado pelo servidor";

@@ -1,16 +1,15 @@
 #pragma once
 
 #include "ber.hpp"
+#include "lockfree_primitives.hpp"
 #include "mms_pdu.hpp"
 #include "mms_transport.hpp"
 
+#include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
@@ -61,18 +60,34 @@ namespace erim::mms
         bool read_var_to_file(std::string_view var_path, const std::string& local_path, uint64_t& bytes_out, std::string& err_out);
 
        private:
+        static constexpr size_t   kMaxPendingSlots = 64u;
+        static constexpr uint32_t kSlotFree        = 0u;
+        static constexpr uint32_t kSlotClaiming    = 1u;
+        static constexpr uint32_t kSlotWaiting     = 2u;
+        static constexpr uint32_t kSlotDelivering  = 3u;
+        static constexpr uint32_t kSlotReady       = 4u;
+        static constexpr uint32_t kSlotTimedOut    = 5u;
+        static constexpr uint32_t kSlotClosed      = 6u;
+
+        struct PendingSlot {
+            std::atomic<uint32_t> state{kSlotFree};
+            std::atomic<uint32_t> invoke_id{0};
+            std::atomic<uint64_t> deadline_ms{0};
+            erim::ber::BerNode    resp{};
+        };
+
         std::unique_ptr<MmsConnection>            m_conn;
         std::atomic<bool>                         m_connected{false};
         std::atomic<uint32_t>                     m_next_invoke{1};
         std::thread                               m_reader_thread;
 
-        std::mutex                                m_cb_mtx;
+        erim::lf::MpscActor                       m_cb_actor;
         ReportCallback                            m_report_cb;
 
-        std::mutex                                m_resp_mtx;
-        std::condition_variable                   m_resp_cv;
-        std::map<uint32_t, erim::ber::BerNode>    m_responses;
+        std::array<PendingSlot, kMaxPendingSlots> m_pending_slots;
 
+        void sweep_pending_timeouts(uint64_t now_ms);
+        void fail_all_pending();
         void reader_loop();
         bool send_and_wait(uint32_t invoke_id, const std::vector<uint8_t>& req_pdu, erim::ber::BerNode& resp_out, std::string& err_out, int timeout_ms = 5000);
         bool infer_and_encode_value(std::string_view path, std::string_view value_text, std::vector<uint8_t>& ber_out, std::string& err_out);

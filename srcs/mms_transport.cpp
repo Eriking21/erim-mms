@@ -679,11 +679,11 @@ namespace erim::mms
     }
 
     bool MmsConnection::send_mms_pdu(const std::vector<uint8_t>& mms_pdu) {
-        std::lock_guard<std::mutex> lock(m_send_mtx);
         if (m_osi_mode) {
-            return send_cotp_dt(wrap_osi_data(mms_pdu));
+            auto wrapped = wrap_osi_data(mms_pdu);
+            return m_send_actor.exec([&]() { return send_cotp_dt(wrapped); });
         }
-        return send_cotp_dt(mms_pdu);
+        return m_send_actor.exec([&]() { return send_cotp_dt(mms_pdu); });
     }
 
     bool MmsConnection::recv_mms_pdu(std::vector<uint8_t>& mms_pdu_out) {

@@ -2,21 +2,20 @@
 
 #include "ber.hpp"
 #include "gallery.hxx"
+#include "lockfree_primitives.hpp"
 #include "mms_client.hpp"
 #include "mms_pdu.hpp"
 #include "mms_transport.hpp"
 #include "net_socket.hpp"
 #include "vmd_ast.hpp"
 
+#include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
-#include <mutex>
-#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -203,17 +202,38 @@ namespace erim::mms
         std::vector<CachedReadBatch> m_cached_read_batches;
         std::vector<uint8_t>         m_tx_pdu_buf;
 
-        // Correlação assíncrona de pending_requests + mapa de InformationReport
-        std::mutex                                            m_pending_mtx;
-        std::condition_variable                               m_service_cv;
-        std::unordered_map<uint32_t, PendingReq>              m_pending;
-        std::unordered_map<uint32_t, erim::ber::BerNode>      m_service_responses;
-        std::unordered_map<std::string, erim::gallery::Snap*> m_name_to_snap;
+        // Correlação assíncrona lock-free (FlatTable de slots + MPSC queue para bind_var)
+        static constexpr size_t   kPendingCap     = 256u;
+        static constexpr uint32_t kSlotFree       = 0u;
+        static constexpr uint32_t kSlotClaiming   = 1u;
+        static constexpr uint32_t kSlotActive     = 2u;
+        static constexpr uint32_t kSlotDelivering = 3u;
+        static constexpr uint32_t kSlotReady      = 4u;
+        static constexpr uint32_t kSlotTimedOut   = 5u;
+        static constexpr uint32_t kSlotClosed     = 6u;
+
+        struct PendingSlot {
+            std::atomic<uint32_t> state{kSlotFree};
+            std::atomic<uint32_t> invoke_id{0};
+            std::atomic<uint64_t> deadline_ms{0};
+            PendingReq            req{};
+            erim::ber::BerNode    service_resp{};
+        };
+
+        std::array<PendingSlot, kPendingCap>                                 m_pending_slots;
+        erim::lf::MpscQueue<std::pair<std::string, erim::gallery::Snap*>>    m_bind_queue;
+        std::unordered_map<std::string, erim::gallery::Snap*>                m_name_to_snap; // Single-owner: reader_loop()
 
         std::atomic<uint64_t> m_completed_reads{0};
         std::atomic<uint64_t> m_completed_writes{0};
         std::atomic<uint64_t> m_completed_reports{0};
         std::atomic<uint32_t> m_in_flight{0};
+
+        PendingSlot* claim_pending_slot(uint32_t inv) noexcept;
+        PendingSlot* acquire_active_slot(uint32_t inv) noexcept;
+        void         cancel_pending_slot(PendingSlot* slot, bool dec_in_flight) noexcept;
+        void         sweep_service_timeouts(uint64_t now_ms) noexcept;
+        void         fail_all_service_calls() noexcept;
 
         void rebuild_read_cache();
         bool try_handle_read_response_fast(const std::vector<uint8_t>& pdu);
@@ -304,12 +324,25 @@ namespace erim::mms
             uint64_t                       pos{0};
         };
 
+        struct SubCmd {
+            enum class Kind : uint8_t { SetBufTm, Disable, Enable };
+            Kind        kind{Kind::Enable};
+            std::string path{};
+            uint32_t    buf_tm_ms{50};
+            SubState    state{};
+        };
+
+        struct VarRegistry {
+            std::unordered_map<std::string, std::shared_ptr<ExposedVar>>                by_path;
+            std::unordered_map<const erim::gallery::Snap*, std::shared_ptr<ExposedVar>> by_snap;
+        };
+
         struct Session {
             std::shared_ptr<MmsConnection>                            conn;
             std::atomic<bool>                                         alive{true};
-            std::mutex                                                sub_mtx;
-            std::map<std::string, SubState>                           subs;
-            std::map<std::string, uint32_t>                           pending_buf_tm;
+            erim::lf::MpscQueue<SubCmd>                               sub_cmds;       // Producer: session_loop; consumer: sync()
+            std::map<std::string, SubState>                           subs;           // Single-owner: sync()
+            std::map<std::string, uint32_t>                           pending_buf_tm; // Single-owner: session_loop()
             int32_t                                                   next_frsm_id{1};
             std::map<int32_t, OpenFile>                               open_files;
             std::map<std::string, std::unique_ptr<std::fstream>>      open_uploads;
@@ -329,12 +362,12 @@ namespace erim::mms
         std::atomic<size_t> m_client_count{0};
         std::thread         m_accept_thread;
 
-        mutable std::shared_mutex                                    m_vars_mtx;
-        std::atomic<uint64_t>                                        m_vars_epoch{1};
-        std::unordered_map<std::string, std::unique_ptr<ExposedVar>> m_vars_by_path;
-        std::unordered_map<const erim::gallery::Snap*, ExposedVar*>  m_vars_by_snap;
+        erim::lf::MpscActor                       m_vars_write_actor;
+        std::atomic<const VarRegistry*>           m_vars_snapshot{nullptr}; // 100% wait-free raw ptr (0 refcount bounce!)
+        std::vector<std::unique_ptr<VarRegistry>> m_vars_owned;
+        std::atomic<uint64_t>                     m_vars_epoch{1};
 
-        std::mutex                            m_sessions_mtx;
+        erim::lf::MpscActor                   m_sessions_actor;
         std::vector<std::shared_ptr<Session>> m_sessions;
 
         std::vector<const erim::gallery::Snap*> m_dirty_snaps;

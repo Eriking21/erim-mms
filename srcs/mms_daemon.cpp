@@ -2,6 +2,7 @@
 #include "activity_log.hpp"
 #include "ber.hpp"
 #include "ipc_channel.hpp"
+#include "lockfree_primitives.hpp"
 #include "mms_pdu.hpp"
 #include "mms_transport.hpp"
 #include "net_socket.hpp"
@@ -14,7 +15,6 @@
 #include <fstream>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <nlohmann/json.hpp>
 #include <thread>
 
@@ -69,14 +69,22 @@ namespace erim::mms
             uint64_t                       pos{0};
         };
 
+        struct SubCmd {
+            enum class Kind : uint8_t { SetBufTm, UnsubPrefix, SubLeaf };
+            Kind               kind{Kind::SubLeaf};
+            std::string        base{};
+            uint32_t           buf_tm_ms{0};
+            ReportSubscription sub{};
+        };
+
         struct ClientSession {
             uint64_t                                id{0};
             std::string                             peer;
             std::shared_ptr<MmsConnection>          conn;
             std::atomic<bool>                       alive{true};
-            std::mutex                              sub_mtx;
-            std::map<std::string, ReportSubscription> subs;
-            std::map<std::string, uint32_t>         pending_buf_tm; // written via <path>$RP$BufTm before RptEna=true
+            erim::lf::MpscQueue<SubCmd>             sub_cmds;       // Producer: session thread; consumer: report_thread
+            std::map<std::string, ReportSubscription> subs;         // Single-owner: report_thread
+            std::map<std::string, uint32_t>         pending_buf_tm; // Single-owner: session thread
             int32_t                                              next_frsm_id{1};
             std::map<int32_t, OpenFileHandle>                    open_files;
             std::map<std::string, std::unique_ptr<std::fstream>> open_uploads;
@@ -383,11 +391,13 @@ namespace erim::mms
                                     write_results.push_back(11); // object-value-invalid
                                     continue;
                                 }
-                                std::lock_guard<std::mutex> sl(session->sub_mtx);
-                                session->pending_buf_tm[base] = static_cast<uint32_t>(ms);
-                                if (auto it = session->subs.find(base); it != session->subs.end()) {
-                                    it->second.buf_tm_ms = static_cast<uint32_t>(ms);
-                                }
+                                const uint32_t ms32           = static_cast<uint32_t>(ms);
+                                session->pending_buf_tm[base] = ms32;
+                                SubCmd cmd;
+                                cmd.kind      = SubCmd::Kind::SetBufTm;
+                                cmd.base      = std::move(base);
+                                cmd.buf_tm_ms = ms32;
+                                session->sub_cmds.push(std::move(cmd));
                                 write_results.push_back(-1);
                                 continue;
                             }
@@ -400,18 +410,12 @@ namespace erim::mms
                                     continue;
                                 }
                                 if (!ena) {
-                                    std::lock_guard<std::mutex> sl(session->sub_mtx);
-                                    std::string                 pref = base + ".";
-                                    for (auto it = session->subs.begin(); it != session->subs.end();) {
-                                        if (it->first == base || it->first.rfind(pref, 0) == 0) {
-                                            it = session->subs.erase(it);
-                                        }
-                                        else {
-                                            ++it;
-                                        }
-                                    }
                                     session->pending_buf_tm.erase(base);
                                     erim::log::append_event(port, "REPORT", session->peer + " UNSUB " + base);
+                                    SubCmd cmd;
+                                    cmd.kind = SubCmd::Kind::UnsubPrefix;
+                                    cmd.base = std::move(base);
+                                    session->sub_cmds.push(std::move(cmd));
                                     write_results.push_back(-1);
                                     continue;
                                 }
@@ -421,8 +425,7 @@ namespace erim::mms
                                     write_results.push_back(10); // object-non-existent
                                     continue;
                                 }
-                                std::lock_guard<std::mutex> sl(session->sub_mtx);
-                                uint32_t                    override_ms = 0;
+                                uint32_t override_ms = 0;
                                 if (auto pit = session->pending_buf_tm.find(base); pit != session->pending_buf_tm.end()) {
                                     override_ms = pit->second;
                                 }
@@ -437,7 +440,11 @@ namespace erim::mms
                                     sub.buf_tm_ms         = eff_ms;
                                     sub.last_sent_version = snap.version; // Only send on FUTURE changes (on-change!)
                                     sub.last_sent_ms      = 0;            // First change fires immediately!
-                                    session->subs[leaf_path] = std::move(sub);
+                                    SubCmd cmd;
+                                    cmd.kind = SubCmd::Kind::SubLeaf;
+                                    cmd.base = leaf_path;
+                                    cmd.sub  = std::move(sub);
+                                    session->sub_cmds.push(std::move(cmd));
                                     any_enabled = true;
                                     erim::log::append_event(
                                         port, "REPORT",
@@ -705,7 +712,7 @@ namespace erim::mms
         if (on_ready) on_ready();
 
         // Active client sessions list + background BufTm on-change InformationReport scheduler
-        std::mutex                                  sessions_mtx;
+        erim::lf::MpscActor                         sessions_actor;
         std::vector<std::shared_ptr<ClientSession>> sessions;
         uint64_t                                    next_client_id = 1;
 
@@ -714,35 +721,53 @@ namespace erim::mms
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 uint64_t now_ms = VmdStore::steady_now_ms();
 
-                std::vector<std::shared_ptr<ClientSession>> active;
-                {
-                    std::lock_guard<std::mutex> lock(sessions_mtx);
+                std::vector<std::shared_ptr<ClientSession>> active = sessions_actor.exec([&]() {
                     sessions.erase(
                         std::remove_if(sessions.begin(), sessions.end(), [](const auto& s) {
                             return !s->alive.load(std::memory_order_acquire);
                         }),
                         sessions.end()
                     );
-                    active = sessions;
-                }
+                    return sessions;
+                });
 
                 for (auto& s : active) {
-                    std::vector<ReportItem> to_send;
-                    {
-                        std::lock_guard<std::mutex> sl(s->sub_mtx);
-                        for (auto& [path, sub] : s->subs) {
-                            LeafSnapshot snap;
-                            if (!vmd.get_leaf_snapshot(path, snap)) continue;
-                            if (snap.version == sub.last_sent_version) continue; // On-change only!
-                            if (sub.last_sent_ms != 0 && (now_ms - sub.last_sent_ms) < sub.buf_tm_ms) {
-                                continue; // Respect BufTm minimum interval
+                    // Drain lock-free MPSC subscription updates into single-owner s->subs
+                    s->sub_cmds.drain_fifo([&](SubCmd&& cmd) {
+                        if (cmd.kind == SubCmd::Kind::SetBufTm) {
+                            if (auto it = s->subs.find(cmd.base); it != s->subs.end()) {
+                                it->second.buf_tm_ms = cmd.buf_tm_ms;
                             }
-                            std::vector<uint8_t> data_ber;
-                            VmdStore::encode_mms_scalar(snap.value, data_ber);
-                            to_send.push_back({path, std::move(data_ber)});
-                            sub.last_sent_version = snap.version;
-                            sub.last_sent_ms      = now_ms;
                         }
+                        else if (cmd.kind == SubCmd::Kind::UnsubPrefix) {
+                            std::string pref = cmd.base + ".";
+                            for (auto it = s->subs.begin(); it != s->subs.end();) {
+                                if (it->first == cmd.base || it->first.rfind(pref, 0) == 0) {
+                                    it = s->subs.erase(it);
+                                }
+                                else {
+                                    ++it;
+                                }
+                            }
+                        }
+                        else if (cmd.kind == SubCmd::Kind::SubLeaf) {
+                            s->subs[cmd.base] = std::move(cmd.sub);
+                        }
+                    });
+
+                    std::vector<ReportItem> to_send;
+                    for (auto& [path, sub] : s->subs) {
+                        LeafSnapshot snap;
+                        if (!vmd.get_leaf_snapshot(path, snap)) continue;
+                        if (snap.version == sub.last_sent_version) continue; // On-change only!
+                        if (sub.last_sent_ms != 0 && (now_ms - sub.last_sent_ms) < sub.buf_tm_ms) {
+                            continue; // Respect BufTm minimum interval
+                        }
+                        std::vector<uint8_t> data_ber;
+                        VmdStore::encode_mms_scalar(snap.value, data_ber);
+                        to_send.push_back({path, std::move(data_ber)});
+                        sub.last_sent_version = snap.version;
+                        sub.last_sent_ms      = now_ms;
                     }
                     if (!to_send.empty()) {
                         auto pdu = build_information_report(to_send);
@@ -781,10 +806,7 @@ namespace erim::mms
             sess->id    = next_client_id++;
             sess->peer  = peer;
             sess->conn  = std::make_shared<MmsConnection>(c_sock, std::move(tls_conn));
-            {
-                std::lock_guard<std::mutex> lock(sessions_mtx);
-                sessions.push_back(sess);
-            }
+            sessions_actor.exec([&]() { sessions.push_back(sess); });
             client_count.fetch_add(1);
 
             std::thread([sess, port = cfg.port, ddir = cfg.dir, &vmd, &stop_flag, &client_count]() {
@@ -795,13 +817,12 @@ namespace erim::mms
 
         stop_flag.store(true, std::memory_order_release);
         erim::net::close_socket(listen_fd);
-        {
-            std::lock_guard<std::mutex> lock(sessions_mtx);
+        sessions_actor.exec([&]() {
             for (auto& s : sessions) {
                 s->alive.store(false, std::memory_order_release);
                 s->conn->close();
             }
-        }
+        });
         if (report_thread.joinable()) report_thread.join();
         if (ipc_thread.joinable()) ipc_thread.join();
         erim::reg::unregister_pid(rec.pid);

@@ -1,12 +1,12 @@
 #pragma once
 
+#include "lockfree_primitives.hpp"
 #include "net_socket.hpp"
 #include "tls_transport.hpp"
 
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -47,7 +47,7 @@ namespace erim::mms
        private:
         erim::net::socket_t                       m_sock{erim::net::kInvalidSocket};
         std::unique_ptr<erim::tls::TlsConnection> m_tls;
-        std::mutex                                m_send_mtx;
+        erim::lf::MpscActor                       m_send_actor;
         bool                                      m_osi_mode{true};
         uint32_t                                  m_max_tpdu{1024};
 

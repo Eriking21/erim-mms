@@ -738,7 +738,7 @@ namespace erim::mms
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
 
-        std::lock_guard<std::mutex> lock(m_mtx);
+        return m_actor.exec([&]() -> bool {
 
         VarType        prim_type  = VarType::Null;
         const TypeDef* named_td   = nullptr;
@@ -866,26 +866,28 @@ namespace erim::mms
 
         append_child(*cur, std::move(created));
         return true;
+        });
     }
 
     bool VmdStore::remove_var(std::string_view path, std::string& err_out) {
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
 
-        std::lock_guard<std::mutex> lock(m_mtx);
-        AstNode*                    parent = &m_root;
-        for (size_t i = 0; i + 1 < parts.size(); ++i) {
-            parent = find_child(*parent, parts[i]);
-            if (!parent) {
+        return m_actor.exec([&]() -> bool {
+            AstNode* parent = &m_root;
+            for (size_t i = 0; i + 1 < parts.size(); ++i) {
+                parent = find_child(*parent, parts[i]);
+                if (!parent) {
+                    err_out = "Variavel/node nao encontrado: '" + std::string(path) + "'";
+                    return false;
+                }
+            }
+            if (!erase_child(*parent, parts.back())) {
                 err_out = "Variavel/node nao encontrado: '" + std::string(path) + "'";
                 return false;
             }
-        }
-        if (!erase_child(*parent, parts.back())) {
-            err_out = "Variavel/node nao encontrado: '" + std::string(path) + "'";
-            return false;
-        }
-        return true;
+            return true;
+        });
     }
 
     nlohmann::json VmdStore::node_to_json(const AstNode& node) {
@@ -908,68 +910,71 @@ namespace erim::mms
     bool VmdStore::get_value_json(std::string_view path, nlohmann::json& out, std::string& err_out) const {
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
-        std::lock_guard<std::mutex> lock(m_mtx);
-        const AstNode*              n = find_node_const(parts);
-        if (!n) {
-            err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
-            return false;
-        }
-        out = node_to_json(*n);
-        return true;
+        return m_actor.exec([&]() -> bool {
+            const AstNode* n = find_node_const(parts);
+            if (!n) {
+                err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
+                return false;
+            }
+            out = node_to_json(*n);
+            return true;
+        });
     }
 
     bool VmdStore::get_value_ber(std::string_view path, std::vector<uint8_t>& ber_out, std::string& err_out) const {
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
-        std::lock_guard<std::mutex> lock(m_mtx);
-        const AstNode*              n = find_node_const(parts);
-        if (!n) {
-            err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
-            return false;
-        }
-        ber_out.clear();
-        encode_mms_data(*n, ber_out);
-        return true;
+        return m_actor.exec([&]() -> bool {
+            const AstNode* n = find_node_const(parts);
+            if (!n) {
+                err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
+                return false;
+            }
+            ber_out.clear();
+            encode_mms_data(*n, ber_out);
+            return true;
+        });
     }
 
     bool VmdStore::get_var_info_json(std::string_view path, nlohmann::json& out, std::string& err_out) const {
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
-        std::lock_guard<std::mutex> lock(m_mtx);
-        const AstNode*              n = find_node_const(parts);
-        if (!n) {
-            err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
-            return false;
-        }
-        out = {
-            {"path", std::string(path)},
-            {"type", var_type_cli_name(n->type)},
-            {"asn1_type", var_type_asn1_name(n->type)},
-            {"report_ms", n->report_buf_ms},
-            {"version", n->version},
-            {"source", to_std_str(n->source_file)}
-        };
-        if (n->type == VarType::Node || n->type == VarType::Array) {
-            if (n->type == VarType::Array) {
-                std::string ea = to_std_str(n->elem_type_alias);
-                out["elem_type"] = ea.empty() ? var_type_cli_name(n->elem_type) : ea;
-                out["length"]    = n->children.count();
+        return m_actor.exec([&]() -> bool {
+            const AstNode* n = find_node_const(parts);
+            if (!n) {
+                err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
+                return false;
             }
-            nlohmann::json kids = nlohmann::json::array();
-            for (size_t i = 0; i < n->children.count(); ++i) {
-                kids.push_back({
-                    {"name", to_std_str(n->children[i]->name)},
-                    {"type", var_type_cli_name(n->children[i]->type)},
-                    {"report_ms", n->children[i]->report_buf_ms}
-                });
+            out = {
+                {"path", std::string(path)},
+                {"type", var_type_cli_name(n->type)},
+                {"asn1_type", var_type_asn1_name(n->type)},
+                {"report_ms", n->report_buf_ms},
+                {"version", n->version},
+                {"source", to_std_str(n->source_file)}
+            };
+            if (n->type == VarType::Node || n->type == VarType::Array) {
+                if (n->type == VarType::Array) {
+                    std::string ea = to_std_str(n->elem_type_alias);
+                    out["elem_type"] = ea.empty() ? var_type_cli_name(n->elem_type) : ea;
+                    out["length"]    = n->children.count();
+                }
+                nlohmann::json kids = nlohmann::json::array();
+                for (size_t i = 0; i < n->children.count(); ++i) {
+                    kids.push_back({
+                        {"name", to_std_str(n->children[i]->name)},
+                        {"type", var_type_cli_name(n->children[i]->type)},
+                        {"report_ms", n->children[i]->report_buf_ms}
+                    });
+                }
+                out["children"] = std::move(kids);
+                out["value"]    = node_to_json(*n);
             }
-            out["children"] = std::move(kids);
-            out["value"]    = node_to_json(*n);
-        }
-        else {
-            out["value"] = n->value.to_json();
-        }
-        return true;
+            else {
+                out["value"] = n->value.to_json();
+            }
+            return true;
+        });
     }
 
     void VmdStore::encode_type_spec_ber(const AstNode& node, std::vector<uint8_t>& out) {
@@ -1055,15 +1060,16 @@ namespace erim::mms
     bool VmdStore::get_var_type_ber(std::string_view path, std::vector<uint8_t>& ber_out, std::string& err_out) const {
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
-        std::lock_guard<std::mutex> lock(m_mtx);
-        const AstNode*              n = find_node_const(parts);
-        if (!n) {
-            err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
-            return false;
-        }
-        ber_out.clear();
-        encode_type_spec_ber(*n, ber_out);
-        return true;
+        return m_actor.exec([&]() -> bool {
+            const AstNode* n = find_node_const(parts);
+            if (!n) {
+                err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
+                return false;
+            }
+            ber_out.clear();
+            encode_type_spec_ber(*n, ber_out);
+            return true;
+        });
     }
 
     bool VmdStore::assign_node_from_json(AstNode& node, const nlohmann::json& j, std::string& err_out) {
@@ -1187,31 +1193,32 @@ namespace erim::mms
     bool VmdStore::set_value_text(std::string_view path, std::string_view value_text, std::string& err_out) {
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
-        std::lock_guard<std::mutex> lock(m_mtx);
-        AstNode*                    n = find_node_mut(parts);
-        if (!n) {
-            err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
-            return false;
-        }
-        if (n->type == VarType::Node || n->type == VarType::Array) {
-            nlohmann::json j;
-            std::string    perr;
-            if (!parse_composite_json(value_text, j, perr)) {
-                err_out = "JSON invalido para node/array '" + std::string(path) + "': " + perr;
+        return m_actor.exec([&]() -> bool {
+            AstNode* n = find_node_mut(parts);
+            if (!n) {
+                err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
                 return false;
             }
-            return assign_node_from_json(*n, j, err_out);
-        }
-        MmsValue parsed;
-        if (!parse_value_for_type(n->type, value_text, parsed, err_out)) return false;
+            if (n->type == VarType::Node || n->type == VarType::Array) {
+                nlohmann::json j;
+                std::string    perr;
+                if (!parse_composite_json(value_text, j, perr)) {
+                    err_out = "JSON invalido para node/array '" + std::string(path) + "': " + perr;
+                    return false;
+                }
+                return assign_node_from_json(*n, j, err_out);
+            }
+            MmsValue parsed;
+            if (!parse_value_for_type(n->type, value_text, parsed, err_out)) return false;
 
-        bool changed = (n->value.to_display_string() != parsed.to_display_string());
-        n->value     = std::move(parsed);
-        if (changed) {
-            n->version++;
-            n->last_change_ms = steady_now_ms();
-        }
-        return true;
+            bool changed = (n->value.to_display_string() != parsed.to_display_string());
+            n->value     = std::move(parsed);
+            if (changed) {
+                n->version++;
+                n->last_change_ms = steady_now_ms();
+            }
+            return true;
+        });
     }
 
     bool VmdStore::assign_node_from_ber(AstNode& node, const erim::ber::BerNode& data_node, std::string& err_out) {
@@ -1338,13 +1345,14 @@ namespace erim::mms
     bool VmdStore::set_value_ber(std::string_view path, const erim::ber::BerNode& data_node, std::string& err_out) {
         std::vector<std::string> parts;
         if (!split_path(path, parts, err_out)) return false;
-        std::lock_guard<std::mutex> lock(m_mtx);
-        AstNode*                    n = find_node_mut(parts);
-        if (!n) {
-            err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
-            return false;
-        }
-        return assign_node_from_ber(*n, data_node, err_out);
+        return m_actor.exec([&]() -> bool {
+            AstNode* n = find_node_mut(parts);
+            if (!n) {
+                err_out = "Variavel nao encontrada: '" + std::string(path) + "'";
+                return false;
+            }
+            return assign_node_from_ber(*n, data_node, err_out);
+        });
     }
 
     void VmdStore::collect_paths(const AstNode& node, const std::string& prefix, std::vector<std::string>& out) {
@@ -1382,47 +1390,50 @@ namespace erim::mms
     }
 
     std::vector<std::string> VmdStore::list_paths(std::string_view prefix) const {
-        std::lock_guard<std::mutex> lock(m_mtx);
-        std::vector<std::string>    out;
-        if (prefix.empty()) {
-            collect_paths(m_root, {}, out);
+        return m_actor.exec([&]() -> std::vector<std::string> {
+            std::vector<std::string> out;
+            if (prefix.empty()) {
+                collect_paths(m_root, {}, out);
+                return out;
+            }
+            std::vector<std::string> parts;
+            std::string              ignore_err;
+            if (!split_path(prefix, parts, ignore_err)) return out;
+            const AstNode* n = find_node_const(parts);
+            if (!n) return out;
+            if (n->type != VarType::Node && n->type != VarType::Array) {
+                out.push_back(std::string(prefix));
+            }
+            else {
+                collect_paths(*n, std::string(prefix), out);
+            }
             return out;
-        }
-        std::vector<std::string> parts;
-        std::string              ignore_err;
-        if (!split_path(prefix, parts, ignore_err)) return out;
-        const AstNode* n = find_node_const(parts);
-        if (!n) return out;
-        if (n->type != VarType::Node && n->type != VarType::Array) {
-            out.push_back(std::string(prefix));
-        }
-        else {
-            collect_paths(*n, std::string(prefix), out);
-        }
-        return out;
+        });
     }
 
     std::vector<LeafSnapshot> VmdStore::snapshot_all_leaves() const {
-        std::lock_guard<std::mutex> lock(m_mtx);
-        std::vector<LeafSnapshot>   out;
-        collect_leaves(m_root, {}, out);
-        return out;
+        return m_actor.exec([&]() -> std::vector<LeafSnapshot> {
+            std::vector<LeafSnapshot> out;
+            collect_leaves(m_root, {}, out);
+            return out;
+        });
     }
 
     bool VmdStore::get_leaf_snapshot(std::string_view path, LeafSnapshot& out) const {
         std::vector<std::string> parts;
         std::string              ignore_err;
         if (!split_path(path, parts, ignore_err)) return false;
-        std::lock_guard<std::mutex> lock(m_mtx);
-        const AstNode*              n = find_node_const(parts);
-        if (!n || n->type == VarType::Node || n->type == VarType::Array) return false;
-        out.path           = std::string(path);
-        out.type           = n->type;
-        out.report_buf_ms  = n->report_buf_ms;
-        out.version        = n->version;
-        out.last_change_ms = n->last_change_ms;
-        out.value          = n->value;
-        return true;
+        return m_actor.exec([&]() -> bool {
+            const AstNode* n = find_node_const(parts);
+            if (!n || n->type == VarType::Node || n->type == VarType::Array) return false;
+            out.path           = std::string(path);
+            out.type           = n->type;
+            out.report_buf_ms  = n->report_buf_ms;
+            out.version        = n->version;
+            out.last_change_ms = n->last_change_ms;
+            out.value          = n->value;
+            return true;
+        });
     }
 
     size_t VmdStore::leaf_count() const {
@@ -1475,8 +1486,7 @@ namespace erim::mms
     } // namespace
 
     nlohmann::json VmdStore::export_tree_json() const {
-        std::lock_guard<std::mutex> lock(m_mtx);
-        return build_ast_tree_json(m_root, {}, false);
+        return m_actor.exec([&]() { return build_ast_tree_json(m_root, {}, false); });
     }
 
     bool VmdStore::load_asn1_file(const std::string& filepath, std::string& err_out, size_t& loaded_vars) {
@@ -1715,12 +1725,11 @@ namespace erim::mms
         }
 
         // Register all named types first
-        {
-            std::lock_guard<std::mutex> lock(m_mtx);
+        m_actor.exec([&]() {
             for (const auto& td : parsed_types) {
                 m_types[td.name] = td;
             }
-        }
+        });
 
         // Determine root types (types not referenced by any other type in this file) to instantiate in VMD
         std::map<std::string, bool> referenced;
@@ -1787,18 +1796,19 @@ namespace erim::mms
 
     bool VmdStore::unload_asn1_source(std::string_view source_tag, size_t& removed_count) {
         std::string key = std::filesystem::path(std::string(source_tag)).filename().string();
-        std::lock_guard<std::mutex> lock(m_mtx);
-        removed_count = prune_by_source(m_root, key);
-        for (auto it = m_types.begin(); it != m_types.end();) {
-            if (it->second.source_file == key) {
-                it = m_types.erase(it);
-                ++removed_count;
+        return m_actor.exec([&]() -> bool {
+            removed_count = prune_by_source(m_root, key);
+            for (auto it = m_types.begin(); it != m_types.end();) {
+                if (it->second.source_file == key) {
+                    it = m_types.erase(it);
+                    ++removed_count;
+                }
+                else {
+                    ++it;
+                }
             }
-            else {
-                ++it;
-            }
-        }
-        return removed_count > 0;
+            return removed_count > 0;
+        });
     }
 
     void VmdStore::export_node_asn1(
@@ -1853,20 +1863,21 @@ namespace erim::mms
     }
 
     std::string VmdStore::export_asn1(std::string_view module_name) const {
-        std::lock_guard<std::mutex> lock(m_mtx);
-        std::vector<std::string>    blocks;
-        std::map<std::string, int>  used;
-        used["VmdRoot"] = 1;
-        export_node_asn1(m_root, "VmdRoot", blocks, used);
+        return m_actor.exec([&]() -> std::string {
+            std::vector<std::string>   blocks;
+            std::map<std::string, int> used;
+            used["VmdRoot"] = 1;
+            export_node_asn1(m_root, "VmdRoot", blocks, used);
 
-        std::ostringstream oss;
-        oss << "-- Generated by erim-mms (ISO 9506 / IEC 61850-8-1 AST)\n";
-        oss << module_name << " DEFINITIONS ::= BEGIN\n\n";
-        for (const auto& b : blocks) {
-            oss << b << "\n\n";
-        }
-        oss << "END\n";
-        return oss.str();
+            std::ostringstream oss;
+            oss << "-- Generated by erim-mms (ISO 9506 / IEC 61850-8-1 AST)\n";
+            oss << module_name << " DEFINITIONS ::= BEGIN\n\n";
+            for (const auto& b : blocks) {
+                oss << b << "\n\n";
+            }
+            oss << "END\n";
+            return oss.str();
+        });
     }
 
     void VmdStore::encode_mms_scalar(const MmsValue& v, std::vector<uint8_t>& out) {

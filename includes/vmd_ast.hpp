@@ -2,12 +2,12 @@
 
 #include "ber.hpp"
 #include "gallery.hxx"
+#include "lockfree_primitives.hpp"
 
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <map>
-#include <mutex>
 #include <new>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -279,7 +279,7 @@ namespace erim::mms
         static nlohmann::json node_to_json(const AstNode& node);
 
        private:
-        mutable std::mutex             m_mtx;
+        mutable erim::lf::MpscActor    m_actor;
         AstNode                        m_root;
         std::map<std::string, TypeDef> m_types;
 

@@ -585,9 +585,111 @@ namespace erim::mms
         if (!snap || local_name.empty()) return false;
         if (!add_self_var(snap, local_name)) return false;
         m_read_cache_dirty = true;
-        std::lock_guard<std::mutex> lk(m_pending_mtx);
-        m_name_to_snap[std::string(local_name)] = snap;
+        try {
+            m_bind_queue.push(std::make_pair(std::string(local_name), snap));
+        } catch (...) {
+            return false;
+        }
         return true;
+    }
+
+    MmsClientDevice::PendingSlot* MmsClientDevice::claim_pending_slot(uint32_t inv) noexcept {
+        const size_t start = inv & (kPendingCap - 1u);
+        for (size_t i = 0; i < kPendingCap; ++i) {
+            auto&    slot     = m_pending_slots[(start + i) & (kPendingCap - 1u)];
+            uint32_t expected = kSlotFree;
+            if (slot.state.compare_exchange_strong(expected, kSlotClaiming, std::memory_order_acq_rel)) {
+                return &slot;
+            }
+        }
+        return nullptr;
+    }
+
+    MmsClientDevice::PendingSlot* MmsClientDevice::acquire_active_slot(uint32_t inv) noexcept {
+        const size_t start = inv & (kPendingCap - 1u);
+        for (size_t i = 0; i < kPendingCap; ++i) {
+            auto& slot = m_pending_slots[(start + i) & (kPendingCap - 1u)];
+            if (slot.state.load(std::memory_order_acquire) != kSlotActive) continue;
+            if (slot.invoke_id.load(std::memory_order_acquire) != inv) continue;
+            uint32_t expected = kSlotActive;
+            if (!slot.state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+                continue;
+            }
+            if (slot.invoke_id.load(std::memory_order_acquire) != inv) {
+                slot.state.store(kSlotActive, std::memory_order_release);
+                slot.state.notify_one();
+                continue;
+            }
+            return &slot;
+        }
+        return nullptr;
+    }
+
+    void MmsClientDevice::cancel_pending_slot(PendingSlot* slot, bool dec_in_flight) noexcept {
+        if (!slot) return;
+        uint32_t expected = kSlotActive;
+        if (slot->state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+            slot->req          = PendingReq{};
+            slot->service_resp = BerNode{};
+            slot->deadline_ms.store(0u, std::memory_order_relaxed);
+            slot->state.store(kSlotFree, std::memory_order_release);
+            if (dec_in_flight) {
+                m_in_flight.fetch_sub(1, std::memory_order_release);
+            }
+            return;
+        }
+        // If this was a ServiceCall already touched by reader_loop, wait for delivery completion then release
+        if (slot->deadline_ms.load(std::memory_order_acquire) != 0u) {
+            uint32_t st = slot->state.load(std::memory_order_acquire);
+            while (st == kSlotDelivering) {
+                slot->state.wait(st, std::memory_order_acquire);
+                st = slot->state.load(std::memory_order_acquire);
+            }
+            slot->req          = PendingReq{};
+            slot->service_resp = BerNode{};
+            slot->deadline_ms.store(0u, std::memory_order_relaxed);
+            slot->state.store(kSlotFree, std::memory_order_release);
+        }
+    }
+
+    void MmsClientDevice::sweep_service_timeouts(uint64_t now_ms) noexcept {
+        for (auto& slot : m_pending_slots) {
+            if (slot.state.load(std::memory_order_acquire) != kSlotActive) continue;
+            const uint64_t dl = slot.deadline_ms.load(std::memory_order_acquire);
+            if (dl == 0u || now_ms < dl) continue;
+            uint32_t expected = kSlotActive;
+            if (!slot.state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+                continue;
+            }
+            const uint64_t dl2 = slot.deadline_ms.load(std::memory_order_acquire);
+            if (dl2 == 0u || now_ms < dl2) {
+                slot.state.store(kSlotActive, std::memory_order_release);
+                slot.state.notify_one();
+                continue;
+            }
+            m_in_flight.fetch_sub(1, std::memory_order_release);
+            slot.state.store(kSlotTimedOut, std::memory_order_release);
+            slot.state.notify_one();
+        }
+    }
+
+    void MmsClientDevice::fail_all_service_calls() noexcept {
+        for (auto& slot : m_pending_slots) {
+            if (slot.state.load(std::memory_order_acquire) != kSlotActive) continue;
+            if (slot.deadline_ms.load(std::memory_order_acquire) == 0u) continue;
+            uint32_t expected = kSlotActive;
+            if (!slot.state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+                continue;
+            }
+            if (slot.deadline_ms.load(std::memory_order_acquire) == 0u) {
+                slot.state.store(kSlotActive, std::memory_order_release);
+                slot.state.notify_one();
+                continue;
+            }
+            m_in_flight.fetch_sub(1, std::memory_order_release);
+            slot.state.store(kSlotClosed, std::memory_order_release);
+            slot.state.notify_one();
+        }
     }
 
     void MmsClientDevice::rebuild_read_cache() {
@@ -668,29 +770,38 @@ namespace erim::mms
     }
 
     void MmsClientDevice::disconnect() {
-        if (m_alive.exchange(false, std::memory_order_acq_rel)) {
+        if (m_alive.exchange(false, std::memory_order_seq_cst)) {
             if (m_conn) {
                 m_conn->send_mms_pdu(build_conclude_request());
                 m_conn->close();
             }
         }
-        m_service_cv.notify_all();
+        fail_all_service_calls();
         if (m_reader_thread.joinable()) {
             m_reader_thread.join();
         }
         m_conn.reset();
         std::vector<erim::tickets::Ticket> aborted_continuations;
-        {
-            std::lock_guard<std::mutex> lk(m_pending_mtx);
-            for (auto& [inv_id, pr] : m_pending) {
-                (void)inv_id;
-                if (pr.kind == PendingKind::TicketServiceCall) {
-                    if (pr.resp_ok_target) *pr.resp_ok_target = false;
-                    if (!pr.continuation.is_noop()) aborted_continuations.push_back(pr.continuation);
+        for (auto& slot : m_pending_slots) {
+            uint32_t expected = kSlotActive;
+            if (slot.state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+                if (slot.req.kind == PendingKind::TicketServiceCall) {
+                    if (slot.req.resp_ok_target) *slot.req.resp_ok_target = false;
+                    if (!slot.req.continuation.is_noop()) aborted_continuations.push_back(slot.req.continuation);
+                    slot.req          = PendingReq{};
+                    slot.service_resp = BerNode{};
+                    slot.deadline_ms.store(0u, std::memory_order_relaxed);
+                    slot.state.store(kSlotFree, std::memory_order_release);
+                } else if (slot.req.kind == PendingKind::ServiceCall) {
+                    slot.state.store(kSlotClosed, std::memory_order_release);
+                    slot.state.notify_one();
+                } else {
+                    slot.req          = PendingReq{};
+                    slot.service_resp = BerNode{};
+                    slot.deadline_ms.store(0u, std::memory_order_relaxed);
+                    slot.state.store(kSlotFree, std::memory_order_release);
                 }
             }
-            m_pending.clear();
-            m_service_responses.clear();
         }
         for (const auto& cont : aborted_continuations) {
             cont.store();
@@ -734,17 +845,21 @@ namespace erim::mms
                     rebuild_read_cache();
                 }
                 for (const auto& batch : m_cached_read_batches) {
-                    const uint32_t inv = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+                    const uint32_t inv  = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+                    PendingSlot*   slot = claim_pending_slot(inv);
+                    if (!slot) continue;
                     PendingReq pr;
                     pr.kind         = PendingKind::ReadBatch;
                     pr.cached_snaps = &batch.snaps;
-                    {
-                        std::lock_guard<std::mutex> lk(m_pending_mtx);
-                        m_pending[inv] = std::move(pr);
-                    }
+                    slot->invoke_id.store(inv, std::memory_order_relaxed);
+                    slot->deadline_ms.store(0u, std::memory_order_relaxed);
+                    slot->req = std::move(pr);
+                    slot->state.store(kSlotActive, std::memory_order_seq_cst);
                     m_in_flight.fetch_add(1, std::memory_order_relaxed);
                     wrap_confirmed_fast(m_tx_pdu_buf, 0xA0, inv, batch.service_tlv.data(), batch.service_tlv.size());
-                    m_conn->send_mms_pdu(m_tx_pdu_buf);
+                    if (!m_conn->send_mms_pdu(m_tx_pdu_buf)) {
+                        cancel_pending_slot(slot, true);
+                    }
                 }
             } else {
                 for (size_t i = 0; i < m_queued_reads.size(); i += batch_cap) {
@@ -758,13 +873,17 @@ namespace erim::mms
                         paths.emplace_back(m_queued_reads[j]->name_sv());
                         pr.snaps.push_back(m_queued_reads[j]->snap);
                     }
-                    const uint32_t inv = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-                    {
-                        std::lock_guard<std::mutex> lk(m_pending_mtx);
-                        m_pending[inv] = std::move(pr);
-                    }
+                    const uint32_t inv  = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+                    PendingSlot*   slot = claim_pending_slot(inv);
+                    if (!slot) continue;
+                    slot->invoke_id.store(inv, std::memory_order_relaxed);
+                    slot->deadline_ms.store(0u, std::memory_order_relaxed);
+                    slot->req = std::move(pr);
+                    slot->state.store(kSlotActive, std::memory_order_seq_cst);
                     m_in_flight.fetch_add(1, std::memory_order_relaxed);
-                    m_conn->send_mms_pdu(build_read_request(inv, paths));
+                    if (!m_conn->send_mms_pdu(build_read_request(inv, paths))) {
+                        cancel_pending_slot(slot, true);
+                    }
                 }
             }
             m_queued_reads.clear();
@@ -785,13 +904,17 @@ namespace erim::mms
                 encode_unified_to_ber(type_code_to_var_type(e->snap->type), v, ber);
                 items.push_back({std::string(e->name_sv()), std::move(ber)});
             }
-            const uint32_t inv = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-            {
-                std::lock_guard<std::mutex> lk(m_pending_mtx);
-                m_pending[inv] = std::move(pr);
-            }
+            const uint32_t inv  = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+            PendingSlot*   slot = claim_pending_slot(inv);
+            if (!slot) continue;
+            slot->invoke_id.store(inv, std::memory_order_relaxed);
+            slot->deadline_ms.store(0u, std::memory_order_relaxed);
+            slot->req = std::move(pr);
+            slot->state.store(kSlotActive, std::memory_order_seq_cst);
             m_in_flight.fetch_add(1, std::memory_order_relaxed);
-            m_conn->send_mms_pdu(build_write_request(inv, items));
+            if (!m_conn->send_mms_pdu(build_write_request(inv, items))) {
+                cancel_pending_slot(slot, true);
+            }
         }
         m_queued_writes.clear();
     }
@@ -808,34 +931,53 @@ namespace erim::mms
             err_out = "Cliente MMS nao conectado";
             return false;
         }
-        {
-            std::lock_guard<std::mutex> lk(m_pending_mtx);
-            m_pending[invoke_id] = PendingReq{PendingKind::ServiceCall, {}};
+        PendingSlot* slot = claim_pending_slot(invoke_id);
+        if (!slot) {
+            err_out = "Limite de requisicoes MMS em voo excedido";
+            return false;
         }
+        const uint64_t wait_ms = (timeout_ms > 0) ? static_cast<uint64_t>(timeout_ms) : 1u;
+        slot->invoke_id.store(invoke_id, std::memory_order_relaxed);
+        slot->deadline_ms.store(steady_now_ms() + wait_ms, std::memory_order_relaxed);
+        slot->req          = PendingReq{PendingKind::ServiceCall, {}};
+        slot->service_resp = BerNode{};
+        slot->state.store(kSlotActive, std::memory_order_seq_cst);
         m_in_flight.fetch_add(1, std::memory_order_relaxed);
 
+        if (!m_alive.load(std::memory_order_seq_cst)) {
+            cancel_pending_slot(slot, true);
+            err_out = "Conexao MMS encerrada";
+            return false;
+        }
+
         if (!m_conn->send_mms_pdu(req_pdu)) {
-            {
-                std::lock_guard<std::mutex> lk(m_pending_mtx);
-                m_pending.erase(invoke_id);
-            }
-            m_in_flight.fetch_sub(1, std::memory_order_release);
+            cancel_pending_slot(slot, true);
             err_out = "Falha ao enviar PDU MMS";
             return false;
         }
 
-        std::unique_lock<std::mutex> lk(m_pending_mtx);
-        const bool got = m_service_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&]() {
-            return m_service_responses.count(invoke_id) > 0 || !m_alive.load(std::memory_order_acquire);
-        });
-        auto it = m_service_responses.find(invoke_id);
-        if (!got || it == m_service_responses.end()) {
-            m_pending.erase(invoke_id);
-            err_out = m_alive.load(std::memory_order_acquire) ? "Timeout aguardando resposta MMS" : "Conexao MMS encerrada";
+        uint32_t st = slot->state.load(std::memory_order_acquire);
+        while (st == kSlotActive || st == kSlotDelivering) {
+            slot->state.wait(st, std::memory_order_acquire);
+            st = slot->state.load(std::memory_order_acquire);
+        }
+
+        if (st != kSlotReady) {
+            slot->req          = PendingReq{};
+            slot->service_resp = BerNode{};
+            slot->deadline_ms.store(0u, std::memory_order_relaxed);
+            slot->state.store(kSlotFree, std::memory_order_release);
+            err_out = (st == kSlotTimedOut && m_alive.load(std::memory_order_acquire))
+                          ? "Timeout aguardando resposta MMS"
+                          : "Conexao MMS encerrada";
             return false;
         }
-        resp_out = std::move(it->second);
-        m_service_responses.erase(it);
+
+        resp_out           = std::move(slot->service_resp);
+        slot->req          = PendingReq{};
+        slot->service_resp = BerNode{};
+        slot->deadline_ms.store(0u, std::memory_order_relaxed);
+        slot->state.store(kSlotFree, std::memory_order_release);
 
         if (resp_out.tag == 2) {
             std::string detail = "Confirmed-ErrorPDU";
@@ -888,13 +1030,19 @@ namespace erim::mms
             append_bool(b, enable, TagClass::Context, 3);
             writes.push_back({std::string(local_name) + ".RP.RptEna", std::move(b)});
         }
-        const uint32_t inv = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-        {
-            std::lock_guard<std::mutex> lk(m_pending_mtx);
-            m_pending[inv] = PendingReq{PendingKind::WriteBatch, {}};
-        }
+        const uint32_t inv  = m_next_invoke.fetch_add(1, std::memory_order_relaxed);
+        PendingSlot*   slot = claim_pending_slot(inv);
+        if (!slot) return false;
+        slot->invoke_id.store(inv, std::memory_order_relaxed);
+        slot->deadline_ms.store(0u, std::memory_order_relaxed);
+        slot->req = PendingReq{PendingKind::WriteBatch, {}};
+        slot->state.store(kSlotActive, std::memory_order_seq_cst);
         m_in_flight.fetch_add(1, std::memory_order_relaxed);
-        return m_conn->send_mms_pdu(build_write_request(inv, writes));
+        if (!m_conn->send_mms_pdu(build_write_request(inv, writes))) {
+            cancel_pending_slot(slot, true);
+            return false;
+        }
+        return true;
     }
 
     bool MmsClientDevice::file_directory(std::vector<MmsFileEntry>& out, std::string& err_out, std::string_view filter, int timeout_ms) {
@@ -1122,22 +1270,27 @@ namespace erim::mms
         if (!m_alive.load(std::memory_order_acquire) || !m_conn) {
             return false;
         }
-        {
-            std::lock_guard<std::mutex> lk(m_pending_mtx);
-            PendingReq pr{};
-            pr.kind           = PendingKind::TicketServiceCall;
-            pr.continuation   = continuation;
-            pr.resp_target    = resp_target;
-            pr.resp_ok_target = resp_ok_target;
-            m_pending[invoke_id] = std::move(pr);
-        }
+        PendingSlot* slot = claim_pending_slot(invoke_id);
+        if (!slot) return false;
+        PendingReq pr{};
+        pr.kind           = PendingKind::TicketServiceCall;
+        pr.continuation   = continuation;
+        pr.resp_target    = resp_target;
+        pr.resp_ok_target = resp_ok_target;
+        slot->invoke_id.store(invoke_id, std::memory_order_relaxed);
+        slot->deadline_ms.store(0u, std::memory_order_relaxed);
+        slot->req = std::move(pr);
+        slot->state.store(kSlotActive, std::memory_order_seq_cst);
         m_in_flight.fetch_add(1, std::memory_order_relaxed);
         if (!m_conn->send_mms_pdu(req_pdu)) {
-            std::lock_guard<std::mutex> lk(m_pending_mtx);
-            if (m_pending.erase(invoke_id) > 0) {
-                m_in_flight.fetch_sub(1, std::memory_order_relaxed);
+            uint32_t expected = kSlotActive;
+            if (slot->state.compare_exchange_strong(expected, kSlotDelivering, std::memory_order_acq_rel)) {
+                slot->req = PendingReq{};
+                slot->state.store(kSlotFree, std::memory_order_release);
+                m_in_flight.fetch_sub(1, std::memory_order_release);
+                return false;
             }
-            return false;
+            return true; // reader_loop already took ownership and will fire continuation
         }
         return true;
     }
@@ -1507,16 +1660,17 @@ namespace erim::mms
         if (!read_tlv_fast(pdu.data(), outer_end, cur, svc_t, svc_v, svc_l)) return false;
         if (svc_t != 0xA4 && svc_t != 0xA5) return false; // only ReadResponse [4] & WriteResponse [5]
 
-        PendingReq req;
-        {
-            std::lock_guard<std::mutex> lk(m_pending_mtx);
-            auto it = m_pending.find(inv);
-            if (it == m_pending.end() ||
-                it->second.kind == PendingKind::ServiceCall ||
-                it->second.kind == PendingKind::TicketServiceCall) return false;
-            req = std::move(it->second);
-            m_pending.erase(it);
+        PendingSlot* slot = acquire_active_slot(inv);
+        if (!slot) return false;
+        if (slot->req.kind == PendingKind::ServiceCall ||
+            slot->req.kind == PendingKind::TicketServiceCall) {
+            slot->state.store(kSlotActive, std::memory_order_release);
+            slot->state.notify_one();
+            return false;
         }
+        PendingReq req = std::move(slot->req);
+        slot->req      = PendingReq{};
+        slot->state.store(kSlotFree, std::memory_order_release);
 
         if (svc_t == 0xA5 && req.kind == PendingKind::WriteBatch) {
             m_completed_writes.fetch_add(req.write_count, std::memory_order_release);
@@ -1557,9 +1711,16 @@ namespace erim::mms
     void MmsClientDevice::reader_loop() {
         std::vector<uint8_t> pdu;
         pdu.reserve(4096);
+        uint64_t last_sweep_ms = steady_now_ms();
         while (m_alive.load(std::memory_order_acquire)) {
-            int pr = m_conn->poll_readable(50);
+            int pr = m_conn->poll_readable(25);
             if (pr < 0) break;
+
+            const uint64_t now_ms = steady_now_ms();
+            if (pr == 0 || (now_ms - last_sweep_ms) >= 25u) {
+                sweep_service_timeouts(now_ms);
+                last_sweep_ms = now_ms;
+            }
             if (pr == 0) continue;
 
             if (!m_conn->recv_mms_pdu(pdu)) break;
@@ -1575,9 +1736,11 @@ namespace erim::mms
 
             // Unconfirmed-PDU [3]: InformationReport -> directo para Snap::pipe[Output]!
             if (root.tag == 3) {
+                m_bind_queue.drain_fifo([&](auto&& kv) {
+                    m_name_to_snap[std::move(kv.first)] = kv.second;
+                });
                 std::vector<std::pair<std::string, BerNode>> items;
                 if (parse_information_report(root, items)) {
-                    std::lock_guard<std::mutex> lk(m_pending_mtx);
                     for (const auto& [path, dn] : items) {
                         if (auto it = m_name_to_snap.find(path); it != m_name_to_snap.end()) {
                             decode_ber_to_snap(dn, it->second, Snap::Output);
@@ -1593,33 +1756,36 @@ namespace erim::mms
             decode_uint64(root.children[0].value, inv64);
             const uint32_t inv = static_cast<uint32_t>(inv64);
 
-            PendingReq req;
-            {
-                std::lock_guard<std::mutex> lk(m_pending_mtx);
-                auto it = m_pending.find(inv);
-                if (it == m_pending.end()) continue;
-                req = std::move(it->second);
-                m_pending.erase(it);
+            PendingSlot* slot = acquire_active_slot(inv);
+            if (!slot) continue;
 
-                if (req.kind == PendingKind::ServiceCall) {
-                    m_service_responses[inv] = std::move(root);
-                    m_in_flight.fetch_sub(1, std::memory_order_release);
-                    m_service_cv.notify_all();
-                    continue;
-                }
-                if (req.kind == PendingKind::TicketServiceCall) {
-                    if (req.resp_target) *req.resp_target = std::move(root);
-                    if (req.resp_ok_target) *req.resp_ok_target = (req.resp_target && req.resp_target->tag == 1);
-                    m_in_flight.fetch_sub(1, std::memory_order_release);
-                }
+            if (slot->req.kind == PendingKind::ServiceCall) {
+                slot->service_resp = std::move(root);
+                m_in_flight.fetch_sub(1, std::memory_order_release);
+                slot->state.store(kSlotReady, std::memory_order_release);
+                slot->state.notify_one();
+                continue;
             }
 
-            if (req.kind == PendingKind::TicketServiceCall) {
-                if (!req.continuation.is_noop()) {
-                    req.continuation.store();
+            if (slot->req.kind == PendingKind::TicketServiceCall) {
+                const auto   cont        = slot->req.continuation;
+                BerNode*     resp_target = slot->req.resp_target;
+                bool*        ok_target   = slot->req.resp_ok_target;
+                slot->req                = PendingReq{};
+                slot->state.store(kSlotFree, std::memory_order_release);
+
+                if (resp_target) *resp_target = std::move(root);
+                if (ok_target) *ok_target = (resp_target && resp_target->tag == 1);
+                m_in_flight.fetch_sub(1, std::memory_order_release);
+                if (!cont.is_noop()) {
+                    cont.store();
                 }
                 continue;
             }
+
+            PendingReq req = std::move(slot->req);
+            slot->req      = PendingReq{};
+            slot->state.store(kSlotFree, std::memory_order_release);
 
             if (root.tag == 1 && root.children.size() >= 2) {
                 const auto& body = root.children[1];
@@ -1642,8 +1808,8 @@ namespace erim::mms
             m_in_flight.fetch_sub(1, std::memory_order_release);
         }
 
-        m_alive.store(false, std::memory_order_release);
-        m_service_cv.notify_all();
+        m_alive.store(false, std::memory_order_seq_cst);
+        fail_all_service_calls();
         if (connected && has_owner_key) {
             erim::gallery::submit_write(owner_key, connected, false);
         }
@@ -1654,6 +1820,10 @@ namespace erim::mms
     // =========================================================================
     MmsServerDevice::MmsServerDevice(MmsServerConfig cfg)
         : m_cfg(std::move(cfg)) {
+        auto init = std::make_unique<VarRegistry>();
+        const VarRegistry* raw = init.get();
+        m_vars_owned.push_back(std::move(init));
+        m_vars_snapshot.store(raw, std::memory_order_release);
         bind_device<MmsServerDevice>();
     }
 
@@ -1663,16 +1833,23 @@ namespace erim::mms
 
     bool MmsServerDevice::expose_snap(std::string_view mms_path, Snap* snap, uint32_t default_buf_tm_ms) noexcept {
         if (!snap || mms_path.empty()) return false;
-        {
-            std::unique_lock<std::shared_mutex> lk(m_vars_mtx);
-            auto ev = std::make_unique<ExposedVar>();
-            ev->path              = std::string(mms_path);
-            ev->snap              = snap;
-            ev->default_buf_tm_ms = default_buf_tm_ms;
-            ExposedVar* raw = ev.get();
-            m_vars_by_path[ev->path] = std::move(ev);
-            m_vars_by_snap[snap]     = raw;
-            m_vars_epoch.fetch_add(1, std::memory_order_release);
+        try {
+            m_vars_write_actor.exec([&]() {
+                const VarRegistry* cur = m_vars_snapshot.load(std::memory_order_acquire);
+                auto next = cur ? std::make_unique<VarRegistry>(*cur) : std::make_unique<VarRegistry>();
+                auto ev   = std::make_shared<ExposedVar>();
+                ev->path                = std::string(mms_path);
+                ev->snap                = snap;
+                ev->default_buf_tm_ms   = default_buf_tm_ms;
+                next->by_path[ev->path] = ev;
+                next->by_snap[snap]     = ev;
+                const VarRegistry* raw  = next.get();
+                m_vars_owned.push_back(std::move(next));
+                m_vars_snapshot.store(raw, std::memory_order_release);
+                m_vars_epoch.fetch_add(1, std::memory_order_release);
+            });
+        } catch (...) {
+            return false;
         }
         return add_sub_var(snap);
     }
@@ -1737,21 +1914,17 @@ namespace erim::mms
                 erim::net::close_socket(m_listen_sock);
                 m_listen_sock = erim::net::kInvalidSocket;
             }
-            {
-                std::lock_guard<std::mutex> lk(m_sessions_mtx);
+            m_sessions_actor.exec([&]() {
                 for (auto& s : m_sessions) {
                     s->alive.store(false, std::memory_order_release);
                     if (s->conn) s->conn->close();
                 }
-            }
+            });
         }
         if (m_accept_thread.joinable()) {
             m_accept_thread.join();
         }
-        {
-            std::lock_guard<std::mutex> lk(m_sessions_mtx);
-            m_sessions.clear();
-        }
+        m_sessions_actor.exec([&]() { m_sessions.clear(); });
         if (connected && has_owner_key) {
             erim::gallery::submit_write(owner_key, connected, false);
         }
@@ -1762,9 +1935,8 @@ namespace erim::mms
 
     void MmsServerDevice::push(SubEntry* sub, Unified_t) {
         if (!sub || !sub->snap) return;
-        {
-            std::shared_lock<std::shared_mutex> lk(m_vars_mtx);
-            if (auto it = m_vars_by_snap.find(sub->snap); it != m_vars_by_snap.end()) {
+        if (auto vars = m_vars_snapshot.load(std::memory_order_acquire)) {
+            if (auto it = vars->by_snap.find(sub->snap); it != vars->by_snap.end()) {
                 it->second->version.fetch_add(1, std::memory_order_release);
             }
         }
@@ -1775,22 +1947,36 @@ namespace erim::mms
         if (m_dirty_snaps.empty()) return;
         const uint64_t now = steady_now_ms();
 
-        std::vector<std::shared_ptr<Session>> live_sessions;
-        {
-            std::lock_guard<std::mutex> lk(m_sessions_mtx);
-            for (auto& s : m_sessions) {
-                if (s->alive.load(std::memory_order_acquire)) live_sessions.push_back(s);
-            }
-        }
+        std::vector<std::shared_ptr<Session>> live_sessions = m_sessions_actor.exec([&]() {
+            m_sessions.erase(
+                std::remove_if(m_sessions.begin(), m_sessions.end(), [](const auto& s) {
+                    return !s->alive.load(std::memory_order_acquire);
+                }),
+                m_sessions.end()
+            );
+            return m_sessions;
+        });
 
+        auto vars = m_vars_snapshot.load(std::memory_order_acquire);
         for (auto& sess : live_sessions) {
+            // Drain lock-free MPSC subscription updates into single-owner sess->subs
+            sess->sub_cmds.drain_fifo([&](SubCmd&& cmd) {
+                if (cmd.kind == SubCmd::Kind::SetBufTm) {
+                    if (auto it = sess->subs.find(cmd.path); it != sess->subs.end()) {
+                        it->second.buf_tm_ms = cmd.buf_tm_ms;
+                    }
+                } else if (cmd.kind == SubCmd::Kind::Disable) {
+                    sess->subs.erase(cmd.path);
+                } else if (cmd.kind == SubCmd::Kind::Enable) {
+                    sess->subs[cmd.path] = std::move(cmd.state);
+                }
+            });
+
             std::vector<ReportItem> batch;
-            {
-                std::lock_guard<std::mutex> sl(sess->sub_mtx);
-                std::shared_lock<std::shared_mutex> vl(m_vars_mtx);
+            if (vars) {
                 for (auto& [path, sub] : sess->subs) {
-                    auto it = m_vars_by_snap.find(sub.snap);
-                    if (it == m_vars_by_snap.end()) continue;
+                    auto it = vars->by_snap.find(sub.snap);
+                    if (it == vars->by_snap.end()) continue;
                     const uint64_t cur_ver = it->second->version.load(std::memory_order_acquire);
                     if (cur_ver == sub.last_sent_version) continue;
                     if (sub.last_sent_ms > 0 && (now - sub.last_sent_ms) < sub.buf_tm_ms) continue;
@@ -1823,10 +2009,7 @@ namespace erim::mms
 
             auto sess = std::make_shared<Session>();
             sess->conn = std::make_shared<MmsConnection>(csock, nullptr);
-            {
-                std::lock_guard<std::mutex> lk(m_sessions_mtx);
-                m_sessions.push_back(sess);
-            }
+            m_sessions_actor.exec([&]() { m_sessions.push_back(sess); });
             m_client_count.fetch_add(1, std::memory_order_relaxed);
             std::thread(&MmsServerDevice::session_loop, this, sess).detach();
         }
@@ -1903,13 +2086,15 @@ namespace erim::mms
                                     BerNode list_var;
                                     if (decode_tlv(vas_ptr, vas_len, voff, list_var) && list_var.cls == TagClass::Context && list_var.tag == 0) {
                                         sess->cached_read_snaps.reserve(list_var.children.size());
-                                        std::shared_lock<std::shared_mutex> lk(m_vars_mtx);
+                                        auto vars = m_vars_snapshot.load(std::memory_order_acquire);
                                         for (const auto& item_seq : list_var.children) {
                                             Snap* found = nullptr;
-                                            if (const auto* nw = item_seq.find_context(0); nw && !nw->children.empty()) {
-                                                std::string p = decode_object_name(nw->children[0]);
-                                                if (auto it = m_vars_by_path.find(p); it != m_vars_by_path.end()) {
-                                                    found = it->second->snap;
+                                            if (vars) {
+                                                if (const auto* nw = item_seq.find_context(0); nw && !nw->children.empty()) {
+                                                    std::string p = decode_object_name(nw->children[0]);
+                                                    if (auto it = vars->by_path.find(p); it != vars->by_path.end()) {
+                                                        found = it->second->snap;
+                                                    }
                                                 }
                                             }
                                             sess->cached_read_snaps.push_back(found);
@@ -1970,9 +2155,8 @@ namespace erim::mms
                     if (const auto* dom = scope->find_context(1)) filter = decode_string(dom->value);
                 }
                 std::vector<std::string> names;
-                {
-                    std::shared_lock<std::shared_mutex> lk(m_vars_mtx);
-                    for (const auto& [path, _] : m_vars_by_path) {
+                if (auto vars = m_vars_snapshot.load(std::memory_order_acquire)) {
+                    for (const auto& [path, _] : vars->by_path) {
                         if (filter.empty() || path.rfind(filter, 0) == 0) names.push_back(path);
                     }
                 }
@@ -1986,9 +2170,8 @@ namespace erim::mms
                     path = decode_object_name(nw->children[0]);
                 }
                 Snap* snap = nullptr;
-                {
-                    std::shared_lock<std::shared_mutex> lk(m_vars_mtx);
-                    if (auto it = m_vars_by_path.find(path); it != m_vars_by_path.end()) snap = it->second->snap;
+                if (auto vars = m_vars_snapshot.load(std::memory_order_acquire)) {
+                    if (auto it = vars->by_path.find(path); it != vars->by_path.end()) snap = it->second->snap;
                 }
                 if (snap) {
                     std::vector<uint8_t> tber;
@@ -2012,10 +2195,9 @@ namespace erim::mms
                     }
                 }
                 std::vector<Snap*> snaps(req_paths.size(), nullptr);
-                {
-                    std::shared_lock<std::shared_mutex> lk(m_vars_mtx);
+                if (auto vars = m_vars_snapshot.load(std::memory_order_acquire)) {
                     for (size_t i = 0; i < req_paths.size(); ++i) {
-                        if (auto it = m_vars_by_path.find(req_paths[i]); it != m_vars_by_path.end()) {
+                        if (auto it = vars->by_path.find(req_paths[i]); it != vars->by_path.end()) {
                             snaps[i] = it->second->snap;
                         }
                     }
@@ -2066,11 +2248,13 @@ namespace erim::mms
                             write_results.push_back(11);
                             continue;
                         }
-                        std::lock_guard<std::mutex> sl(sess->sub_mtx);
-                        sess->pending_buf_tm[base] = static_cast<uint32_t>(ms);
-                        if (auto it = sess->subs.find(base); it != sess->subs.end()) {
-                            it->second.buf_tm_ms = static_cast<uint32_t>(ms);
-                        }
+                        const uint32_t ms32       = static_cast<uint32_t>(ms);
+                        sess->pending_buf_tm[base] = ms32;
+                        SubCmd cmd;
+                        cmd.kind      = SubCmd::Kind::SetBufTm;
+                        cmd.path      = std::move(base);
+                        cmd.buf_tm_ms = ms32;
+                        sess->sub_cmds.push(std::move(cmd));
                         write_results.push_back(-1);
                         continue;
                     }
@@ -2082,21 +2266,21 @@ namespace erim::mms
                             continue;
                         }
                         if (!ena) {
-                            std::lock_guard<std::mutex> sl(sess->sub_mtx);
-                            sess->subs.erase(base);
+                            SubCmd cmd;
+                            cmd.kind = SubCmd::Kind::Disable;
+                            cmd.path = std::move(base);
+                            sess->sub_cmds.push(std::move(cmd));
                             write_results.push_back(-1);
                             continue;
                         }
-                        ExposedVar* ev = nullptr;
-                        {
-                            std::shared_lock<std::shared_mutex> vl(m_vars_mtx);
-                            if (auto it = m_vars_by_path.find(base); it != m_vars_by_path.end()) ev = it->second.get();
+                        std::shared_ptr<ExposedVar> ev;
+                        if (auto vars = m_vars_snapshot.load(std::memory_order_acquire)) {
+                            if (auto it = vars->by_path.find(base); it != vars->by_path.end()) ev = it->second;
                         }
                         if (!ev) {
                             write_results.push_back(10);
                             continue;
                         }
-                        std::lock_guard<std::mutex> sl(sess->sub_mtx);
                         uint32_t ms = ev->default_buf_tm_ms;
                         if (auto pit = sess->pending_buf_tm.find(base); pit != sess->pending_buf_tm.end()) ms = pit->second;
                         SubState st;
@@ -2105,15 +2289,18 @@ namespace erim::mms
                         st.buf_tm_ms         = (ms >= 2) ? ms : 50u;
                         st.last_sent_version = ev->version.load(std::memory_order_acquire);
                         st.last_sent_ms      = 0;
-                        sess->subs[base]     = std::move(st);
+                        SubCmd cmd;
+                        cmd.kind  = SubCmd::Kind::Enable;
+                        cmd.path  = std::move(base);
+                        cmd.state = std::move(st);
+                        sess->sub_cmds.push(std::move(cmd));
                         write_results.push_back(-1);
                         continue;
                     }
 
-                    ExposedVar* ev = nullptr;
-                    {
-                        std::shared_lock<std::shared_mutex> vl(m_vars_mtx);
-                        if (auto it = m_vars_by_path.find(p); it != m_vars_by_path.end()) ev = it->second.get();
+                    std::shared_ptr<ExposedVar> ev;
+                    if (auto vars = m_vars_snapshot.load(std::memory_order_acquire)) {
+                        if (auto it = vars->by_path.find(p); it != vars->by_path.end()) ev = it->second;
                     }
                     if (!ev || !ev->snap) {
                         write_results.push_back(10);

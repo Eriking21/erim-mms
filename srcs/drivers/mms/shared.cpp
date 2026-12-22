@@ -24,11 +24,13 @@
 #include "device_plugin.hpp"
 
 #include "ber.hpp"
+#include "lockfree_primitives.hpp"
 #include "mms_pdu.hpp"
 #include "mms_transport.hpp"
 #include "net_socket.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -36,11 +38,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -410,10 +410,10 @@ namespace
                 m_accept_thread.join();
             }
             {
-                std::lock_guard<std::mutex> lk(m_sess_mtx);
-                if (m_active_conn) {
-                    m_active_conn->close();
-                    m_active_conn.reset();
+                std::shared_ptr<MmsConnection> conn;
+                m_sess_actor.exec([&]() noexcept { conn = std::move(m_active_conn); });
+                if (conn) {
+                    conn->close();
                 }
             }
             if (connected && has_owner_key) {
@@ -429,11 +429,8 @@ namespace
         // Solicita fecho cooperativo ao master_device (pedido ao dono, sem
         // bloquear esperando resposta) via InformationReport MMS!
         bool send_peer_close(bool close_peer_app) noexcept {
-            std::shared_ptr<MmsConnection> conn;
-            {
-                std::lock_guard<std::mutex> lk(m_sess_mtx);
-                conn = m_active_conn;
-            }
+            std::shared_ptr<MmsConnection> conn =
+                m_sess_actor.exec([&]() noexcept { return m_active_conn; });
             if (!conn) return false;
 
             erim::mms::ReportItem item;
@@ -451,7 +448,7 @@ namespace
         erim::net::socket_t            m_listen_fd{erim::net::kInvalidSocket};
         std::atomic<bool>              m_running{false};
         std::thread                    m_accept_thread;
-        std::mutex                     m_sess_mtx;
+        erim::lf::MpscActor            m_sess_actor;
         std::shared_ptr<MmsConnection> m_active_conn;
 
         bool is_peer_authorized(
@@ -519,20 +516,16 @@ namespace
                     continue;
                 }
 
-                {
-                    std::lock_guard<std::mutex> lk(m_sess_mtx);
-                    m_active_conn = conn;
-                }
+                m_sess_actor.exec([&]() noexcept { m_active_conn = conn; });
 
                 // Trata sessao ate o master desconectar limpo ou server parar
                 handle_session(conn);
 
-                {
-                    std::lock_guard<std::mutex> lk(m_sess_mtx);
+                m_sess_actor.exec([&]() noexcept {
                     if (m_active_conn == conn) {
                         m_active_conn.reset();
                     }
-                }
+                });
                 conn->close();
             }
         }
@@ -878,21 +871,23 @@ namespace
                 m_queued_writes.clear();
 
                 if (!batch.empty()) {
-                    const uint32_t invoke_id =
+                    uint32_t invoke_id =
                         m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-                    {
-                        std::lock_guard<std::mutex> lk(m_pending_mtx);
-                        m_pending.emplace(invoke_id, batch.size());
+                    if (invoke_id == 0u) {
+                        invoke_id = m_next_invoke.fetch_add(
+                            1, std::memory_order_relaxed
+                        );
                     }
-                    m_in_flight.fetch_add(1, std::memory_order_acq_rel);
+                    const bool tracked = insert_pending_id(invoke_id);
+                    if (tracked) {
+                        m_in_flight.fetch_add(1, std::memory_order_acq_rel);
+                    }
 
                     auto pdu = erim::mms::build_write_request(invoke_id, batch);
                     if (!m_conn->send_mms_pdu(pdu)) {
-                        {
-                            std::lock_guard<std::mutex> lk(m_pending_mtx);
-                            m_pending.erase(invoke_id);
+                        if (tracked && remove_pending_id(invoke_id)) {
+                            m_in_flight.fetch_sub(1, std::memory_order_acq_rel);
                         }
-                        m_in_flight.fetch_sub(1, std::memory_order_acq_rel);
                     }
                 }
             }
@@ -919,9 +914,39 @@ namespace
         bool                                 m_has_last_attempt{false};
         std::chrono::steady_clock::time_point m_last_attempt{};
 
+        static constexpr size_t kPendingCap = 256u;
+
         std::vector<std::pair<SelfEntry*, Unified_t>> m_queued_writes;
-        std::mutex                                    m_pending_mtx;
-        std::unordered_map<uint32_t, size_t>          m_pending;
+        std::array<std::atomic<uint32_t>, kPendingCap> m_pending_ids{};
+
+        bool insert_pending_id(uint32_t inv) noexcept {
+            const size_t start = inv & (kPendingCap - 1u);
+            for (size_t i = 0; i < kPendingCap; ++i) {
+                auto&    slot     = m_pending_ids[(start + i) & (kPendingCap - 1u)];
+                uint32_t expected = 0u;
+                if (slot.compare_exchange_strong(
+                        expected, inv, std::memory_order_acq_rel, std::memory_order_relaxed
+                    )) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool remove_pending_id(uint32_t inv) noexcept {
+            if (inv == 0u) return false;
+            const size_t start = inv & (kPendingCap - 1u);
+            for (size_t i = 0; i < kPendingCap; ++i) {
+                auto&    slot     = m_pending_ids[(start + i) & (kPendingCap - 1u)];
+                uint32_t expected = inv;
+                if (slot.compare_exchange_strong(
+                        expected, 0u, std::memory_order_acq_rel, std::memory_order_relaxed
+                    )) {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         void force_close_now() noexcept {
             m_alive.store(false, std::memory_order_release);
@@ -956,9 +981,8 @@ namespace
             }
             m_conn.reset();
 
-            {
-                std::lock_guard<std::mutex> lk(m_pending_mtx);
-                m_pending.clear();
+            for (auto& slot : m_pending_ids) {
+                slot.store(0u, std::memory_order_relaxed);
             }
             m_in_flight.store(0, std::memory_order_release);
 
@@ -989,12 +1013,7 @@ namespace
                     uint64_t inv_u64 = 0;
                     erim::ber::decode_uint64(root.children[0].value, inv_u64);
                     uint32_t invoke_id = static_cast<uint32_t>(inv_u64);
-                    bool     erased    = false;
-                    {
-                        std::lock_guard<std::mutex> lk(m_pending_mtx);
-                        erased = (m_pending.erase(invoke_id) > 0);
-                    }
-                    if (erased) {
+                    if (remove_pending_id(invoke_id)) {
                         m_in_flight.fetch_sub(1, std::memory_order_acq_rel);
                     }
                     continue;

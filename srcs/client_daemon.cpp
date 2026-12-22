@@ -1,6 +1,7 @@
 #include "client_daemon.hpp"
 #include "activity_log.hpp"
 #include "ipc_channel.hpp"
+#include "lockfree_primitives.hpp"
 #include "mms_client.hpp"
 #include "net_socket.hpp"
 #include "process_mgr.hpp"
@@ -12,7 +13,6 @@
 #include <fstream>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <nlohmann/json.hpp>
 #include <thread>
 
@@ -84,8 +84,8 @@ namespace erim::mms
                            ? erim::reg::make_ipc_id("client", cfg.dir)
                            : cfg.ipc_id;
 
-        std::mutex                         pool_mtx;
-        std::mutex                         log_file_mtx;
+        erim::lf::MpscActor                pool_actor;
+        erim::lf::MpscActor                log_file_actor;
         std::map<uint32_t, ManagedConn>    pool;
         uint32_t                           next_id = 1;
         std::atomic<uint64_t>              report_count{0};
@@ -119,7 +119,7 @@ namespace erim::mms
             std::string target_str  = t.host + ":" + std::to_string(t.port);
             std::string alias_copy  = t.alias;
 
-            cli->set_report_callback([assigned_id, alias_copy, target_str, port = t.port, reports_log_path, reports_jsonl_path, &log_file_mtx, &report_count](
+            cli->set_report_callback([assigned_id, alias_copy, target_str, port = t.port, reports_log_path, reports_jsonl_path, &log_file_actor, &report_count](
                                          const std::string& path, const json& val
                                      ) {
                 report_count.fetch_add(1);
@@ -129,26 +129,27 @@ namespace erim::mms
 
                 erim::log::append_event(port, "CLIENT-REPORT", tag + " " + target_str + " | " + path + " = " + vs);
 
-                std::lock_guard<std::mutex> lk(log_file_mtx);
-                {
-                    std::ofstream fout(reports_log_path, std::ios::out | std::ios::app);
-                    if (fout) {
-                        fout << "[" << ts << "] [" << tag << " " << target_str << "] " << path << " = " << vs << "\n";
+                log_file_actor.exec([&]() {
+                    {
+                        std::ofstream fout(reports_log_path, std::ios::out | std::ios::app);
+                        if (fout) {
+                            fout << "[" << ts << "] [" << tag << " " << target_str << "] " << path << " = " << vs << "\n";
+                        }
                     }
-                }
-                {
-                    std::ofstream jout(reports_jsonl_path, std::ios::out | std::ios::app);
-                    if (jout) {
-                        jout << json{
-                            {"ts", ts},
-                            {"id", assigned_id},
-                            {"alias", alias_copy},
-                            {"target", target_str},
-                            {"path", path},
-                            {"value", val}
-                        }.dump() << "\n";
+                    {
+                        std::ofstream jout(reports_jsonl_path, std::ios::out | std::ios::app);
+                        if (jout) {
+                            jout << json{
+                                {"ts", ts},
+                                {"id", assigned_id},
+                                {"alias", alias_copy},
+                                {"target", target_str},
+                                {"path", path},
+                                {"value", val}
+                            }.dump() << "\n";
+                        }
                     }
-                }
+                });
             });
 
             if (!cli->connect(t.host, t.port, t.tls, cerr)) {
@@ -218,16 +219,19 @@ namespace erim::mms
         };
 
         // Connect any initial targets passed at launch
-        {
-            std::lock_guard<std::mutex> lk(pool_mtx);
+        const bool initial_ok = pool_actor.exec([&]() -> bool {
             for (const auto& t : cfg.initial_targets) {
                 uint32_t id = 0;
                 if (!connect_one(t, id, err_out)) {
                     for (auto& [_, mc] : pool) if (mc.client) mc.client->disconnect();
-                    erim::net::shutdown_network();
                     return false;
                 }
             }
+            return true;
+        });
+        if (!initial_ok) {
+            erim::net::shutdown_network();
+            return false;
         }
 
         auto ipc_handler = [&](std::string_view req_text) -> std::string {
@@ -239,18 +243,19 @@ namespace erim::mms
                 std::string op  = req.value("op", std::string{});
 
                 if (op == "ping" || op == "status") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    auto up = std::chrono::duration_cast<std::chrono::seconds>(
-                        std::chrono::steady_clock::now() - started_at
-                    ).count();
-                    return ok_json({
-                        {"role", "client"},
-                        {"dir", cfg.dir},
-                        {"ipc_id", ipc_id},
-                        {"pid", erim::proc::get_current_pid()},
-                        {"connections", pool.size()},
-                        {"reports", report_count.load()},
-                        {"uptime_s", up}
+                    return pool_actor.exec([&]() {
+                        auto up = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::steady_clock::now() - started_at
+                        ).count();
+                        return ok_json({
+                            {"role", "client"},
+                            {"dir", cfg.dir},
+                            {"ipc_id", ipc_id},
+                            {"pid", erim::proc::get_current_pid()},
+                            {"connections", pool.size()},
+                            {"reports", report_count.load()},
+                            {"uptime_s", up}
+                        });
                     });
                 }
                 if (op == "stop") {
@@ -258,224 +263,237 @@ namespace erim::mms
                     return ok_json({{"message", "Client daemon encerrando"}});
                 }
                 if (op == "connections") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    json                        arr = json::array();
-                    for (const auto& [id, mc] : pool) {
-                        arr.push_back({
-                            {"id", id},
-                            {"url", mc.host},
-                            {"port", mc.port},
-                            {"tls", mc.tls},
-                            {"alias", mc.alias},
-                            {"connected", mc.client && mc.client->is_connected()}
-                        });
-                    }
-                    return ok_json({{"connections", std::move(arr)}});
+                    return pool_actor.exec([&]() {
+                        json arr = json::array();
+                        for (const auto& [id, mc] : pool) {
+                            arr.push_back({
+                                {"id", id},
+                                {"url", mc.host},
+                                {"port", mc.port},
+                                {"tls", mc.tls},
+                                {"alias", mc.alias},
+                                {"connected", mc.client && mc.client->is_connected()}
+                            });
+                        }
+                        return ok_json({{"connections", std::move(arr)}});
+                    });
                 }
                 if (op == "connect") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    json                        connected = json::array();
-                    for (const auto& u : req.value("urls", json::array())) {
-                        ClientTargetSpec t;
-                        t.host  = u.value("host", std::string{});
-                        t.port  = u.value("port", uint16_t{102});
-                        t.tls   = u.value("tls", false);
-                        t.alias = u.value("alias", std::string{});
-                        uint32_t    id = 0;
-                        std::string cerr;
-                        if (!connect_one(t, id, cerr)) return err_json(cerr);
-                        const auto& mc = pool[id];
-                        connected.push_back({
-                            {"id", id},
-                            {"url", mc.host},
-                            {"port", mc.port},
-                            {"tls", mc.tls},
-                            {"alias", mc.alias}
-                        });
-                    }
-                    return ok_json({{"connected", std::move(connected)}});
+                    return pool_actor.exec([&]() {
+                        json connected = json::array();
+                        for (const auto& u : req.value("urls", json::array())) {
+                            ClientTargetSpec t;
+                            t.host  = u.value("host", std::string{});
+                            t.port  = u.value("port", uint16_t{102});
+                            t.tls   = u.value("tls", false);
+                            t.alias = u.value("alias", std::string{});
+                            uint32_t    id = 0;
+                            std::string cerr;
+                            if (!connect_one(t, id, cerr)) return err_json(cerr);
+                            const auto& mc = pool[id];
+                            connected.push_back({
+                                {"id", id},
+                                {"url", mc.host},
+                                {"port", mc.port},
+                                {"tls", mc.tls},
+                                {"alias", mc.alias}
+                            });
+                        }
+                        return ok_json({{"connected", std::move(connected)}});
+                    });
                 }
                 if (op == "disconnect") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 ref = req.value("ref", std::string{});
-                    if (ref == "all") {
-                        size_t n = pool.size();
-                        for (auto& [_, mc] : pool) if (mc.client) mc.client->disconnect();
-                        pool.clear();
-                        return ok_json({{"disconnected", n}});
-                    }
-                    std::string  rerr;
-                    ManagedConn* mc = resolve_conn(ref, 0, rerr);
-                    if (!mc) return err_json(rerr);
-                    uint32_t id = mc->id;
-                    if (mc->client) mc->client->disconnect();
-                    pool.erase(id);
-                    return ok_json({{"disconnected_id", id}});
+                    return pool_actor.exec([&]() {
+                        std::string ref = req.value("ref", std::string{});
+                        if (ref == "all") {
+                            size_t n = pool.size();
+                            for (auto& [_, mc] : pool) if (mc.client) mc.client->disconnect();
+                            pool.clear();
+                            return ok_json({{"disconnected", n}});
+                        }
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(ref, 0, rerr);
+                        if (!mc) return err_json(rerr);
+                        uint32_t id = mc->id;
+                        if (mc->client) mc->client->disconnect();
+                        pool.erase(id);
+                        return ok_json({{"disconnected_id", id}});
+                    });
                 }
 
                 uint32_t default_id = req.value("default_id", uint32_t{0});
 
                 if (op == "identify") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 rerr;
-                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    ClientIdentifyInfo info;
-                    if (!mc->client->identify(info, rerr)) return err_json(rerr);
-                    return ok_json({
-                        {"id", mc->id},
-                        {"alias", mc->alias},
-                        {"vendor", info.vendor},
-                        {"model", info.model},
-                        {"revision", info.revision}
+                    return pool_actor.exec([&]() {
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        ClientIdentifyInfo info;
+                        if (!mc->client->identify(info, rerr)) return err_json(rerr);
+                        return ok_json({
+                            {"id", mc->id},
+                            {"alias", mc->alias},
+                            {"vendor", info.vendor},
+                            {"model", info.model},
+                            {"revision", info.revision}
+                        });
                     });
                 }
                 if (op == "list") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 rerr;
-                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    std::vector<std::string> names;
-                    if (!mc->client->get_name_list(names, rerr, req.value("prefix", std::string{}))) return err_json(rerr);
-                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"names", names}});
+                    return pool_actor.exec([&]() {
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        std::vector<std::string> names;
+                        if (!mc->client->get_name_list(names, rerr, req.value("prefix", std::string{}))) return err_json(rerr);
+                        return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"names", names}});
+                    });
                 }
                 if (op == "info") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    auto [sel, clean_path] = split_var_selector(req.value("path", std::string{}));
-                    std::string  rerr;
-                    ManagedConn* mc = resolve_conn(sel, default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    json attrs;
-                    if (!mc->client->get_var_attrs(clean_path, attrs, rerr)) return err_json(rerr);
-                    attrs["connection_id"] = mc->id;
-                    attrs["alias"]         = mc->alias;
-                    return ok_json({{"info", std::move(attrs)}});
+                    return pool_actor.exec([&]() {
+                        auto [sel, clean_path] = split_var_selector(req.value("path", std::string{}));
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(sel, default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        json attrs;
+                        if (!mc->client->get_var_attrs(clean_path, attrs, rerr)) return err_json(rerr);
+                        attrs["connection_id"] = mc->id;
+                        attrs["alias"]         = mc->alias;
+                        return ok_json({{"info", std::move(attrs)}});
+                    });
                 }
                 if (op == "get") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    // Group requested paths by resolved connection ID so multi-server --get works in one call!
-                    struct ReqItem { std::string orig; std::string clean; };
-                    std::map<uint32_t, std::vector<ReqItem>> by_conn;
-                    for (const auto& raw_p : req.value("paths", std::vector<std::string>{})) {
-                        auto [sel, clean_p] = split_var_selector(raw_p);
-                        std::string  rerr;
-                        ManagedConn* mc = resolve_conn(sel, default_id, rerr);
-                        if (!mc) return err_json(rerr);
-                        by_conn[mc->id].push_back({raw_p, clean_p});
-                    }
-                    json values = json::object();
-                    for (const auto& [cid, items] : by_conn) {
-                        std::vector<std::string> clean_paths;
-                        for (const auto& it : items) clean_paths.push_back(it.clean);
-                        json        sub_vals;
-                        std::string rerr;
-                        if (!pool[cid].client->read_vars(clean_paths, sub_vals, rerr)) return err_json(rerr);
-                        for (const auto& it : items) {
-                            values[it.orig] = sub_vals[it.clean];
+                    return pool_actor.exec([&]() {
+                        // Group requested paths by resolved connection ID so multi-server --get works in one call!
+                        struct ReqItem { std::string orig; std::string clean; };
+                        std::map<uint32_t, std::vector<ReqItem>> by_conn;
+                        for (const auto& raw_p : req.value("paths", std::vector<std::string>{})) {
+                            auto [sel, clean_p] = split_var_selector(raw_p);
+                            std::string  rerr;
+                            ManagedConn* mc = resolve_conn(sel, default_id, rerr);
+                            if (!mc) return err_json(rerr);
+                            by_conn[mc->id].push_back({raw_p, clean_p});
                         }
-                    }
-                    return ok_json({{"values", std::move(values)}});
+                        json values = json::object();
+                        for (const auto& [cid, items] : by_conn) {
+                            std::vector<std::string> clean_paths;
+                            for (const auto& it : items) clean_paths.push_back(it.clean);
+                            json        sub_vals;
+                            std::string rerr;
+                            if (!pool[cid].client->read_vars(clean_paths, sub_vals, rerr)) return err_json(rerr);
+                            for (const auto& it : items) {
+                                values[it.orig] = sub_vals[it.clean];
+                            }
+                        }
+                        return ok_json({{"values", std::move(values)}});
+                    });
                 }
                 if (op == "set") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    json                        updated = json::object();
-                    for (const auto& item : req.value("items", json::array())) {
-                        std::string raw_p = item.value("path", std::string{});
-                        std::string val   = item.value("value", std::string{});
-                        auto [sel, clean_p] = split_var_selector(raw_p);
-                        std::string  rerr;
-                        ManagedConn* mc = resolve_conn(sel, default_id, rerr);
-                        if (!mc) return err_json(rerr);
-                        if (!mc->client->write_var_text(clean_p, val, rerr)) return err_json(rerr);
-                        updated[raw_p] = val;
-                    }
-                    return ok_json({{"updated", std::move(updated)}});
+                    return pool_actor.exec([&]() {
+                        json updated = json::object();
+                        for (const auto& item : req.value("items", json::array())) {
+                            std::string raw_p = item.value("path", std::string{});
+                            std::string val   = item.value("value", std::string{});
+                            auto [sel, clean_p] = split_var_selector(raw_p);
+                            std::string  rerr;
+                            ManagedConn* mc = resolve_conn(sel, default_id, rerr);
+                            if (!mc) return err_json(rerr);
+                            if (!mc->client->write_var_text(clean_p, val, rerr)) return err_json(rerr);
+                            updated[raw_p] = val;
+                        }
+                        return ok_json({{"updated", std::move(updated)}});
+                    });
                 }
                 if (op == "report") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    json                        results = json::array();
-                    for (const auto& item : req.value("items", json::array())) {
-                        std::string raw_p = item.value("path", std::string{});
-                        bool        stop  = item.value("stop", false);
-                        uint32_t    ms    = item.value("buf_tm_ms", uint32_t{0});
-                        auto [sel, clean_p] = split_var_selector(raw_p);
-                        std::string  rerr;
-                        ManagedConn* mc = resolve_conn(sel, default_id, rerr);
-                        if (!mc) return err_json(rerr);
-                        if (!mc->client->configure_report(clean_p, stop, ms, rerr)) return err_json(rerr);
-                        results.push_back({
-                            {"id", mc->id},
-                            {"alias", mc->alias},
-                            {"path", clean_p},
-                            {"stop", stop},
-                            {"buf_tm_ms", ms}
-                        });
-                    }
-                    return ok_json({{"reports", std::move(results)}, {"log_file", reports_log_path.string()}});
+                    return pool_actor.exec([&]() {
+                        json results = json::array();
+                        for (const auto& item : req.value("items", json::array())) {
+                            std::string raw_p = item.value("path", std::string{});
+                            bool        stop  = item.value("stop", false);
+                            uint32_t    ms    = item.value("buf_tm_ms", uint32_t{0});
+                            auto [sel, clean_p] = split_var_selector(raw_p);
+                            std::string  rerr;
+                            ManagedConn* mc = resolve_conn(sel, default_id, rerr);
+                            if (!mc) return err_json(rerr);
+                            if (!mc->client->configure_report(clean_p, stop, ms, rerr)) return err_json(rerr);
+                            results.push_back({
+                                {"id", mc->id},
+                                {"alias", mc->alias},
+                                {"path", clean_p},
+                                {"stop", stop},
+                                {"buf_tm_ms", ms}
+                            });
+                        }
+                        return ok_json({{"reports", std::move(results)}, {"log_file", reports_log_path.string()}});
+                    });
                 }
                 if (op == "logs") {
                     size_t limit = req.value("limit", size_t{80});
-                    std::lock_guard<std::mutex> lk(log_file_mtx);
-                    auto lines = read_tail_file(reports_log_path, limit);
+                    auto lines = log_file_actor.exec([&]() { return read_tail_file(reports_log_path, limit); });
                     return ok_json({{"file", reports_log_path.string()}, {"lines", std::move(lines)}});
                 }
                 if (op == "files") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 rerr;
-                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    std::vector<MmsFileEntry> entries;
-                    if (!mc->client->file_directory(entries, rerr, req.value("filter", std::string{}))) return err_json(rerr);
-                    json fl = json::array();
-                    for (const auto& e : entries) fl.push_back({{"name", e.name}, {"size", e.size}});
-                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"files", std::move(fl)}});
+                    return pool_actor.exec([&]() {
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        std::vector<MmsFileEntry> entries;
+                        if (!mc->client->file_directory(entries, rerr, req.value("filter", std::string{}))) return err_json(rerr);
+                        json fl = json::array();
+                        for (const auto& e : entries) fl.push_back({{"name", e.name}, {"size", e.size}});
+                        return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"files", std::move(fl)}});
+                    });
                 }
                 if (op == "upload") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 rerr;
-                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    std::string local  = req.value("local", std::string{});
-                    std::string remote = req.value("remote", std::string{});
-                    if (remote.empty()) remote = std::filesystem::path(local).filename().string();
-                    uint64_t bytes = 0;
-                    if (!mc->client->upload_file(local, remote, bytes, rerr)) return err_json(rerr);
-                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"remote", remote}, {"bytes", bytes}});
+                    return pool_actor.exec([&]() {
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        std::string local  = req.value("local", std::string{});
+                        std::string remote = req.value("remote", std::string{});
+                        if (remote.empty()) remote = std::filesystem::path(local).filename().string();
+                        uint64_t bytes = 0;
+                        if (!mc->client->upload_file(local, remote, bytes, rerr)) return err_json(rerr);
+                        return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"remote", remote}, {"bytes", bytes}});
+                    });
                 }
                 if (op == "download") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 rerr;
-                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    std::string remote = req.value("remote", std::string{});
-                    std::string local  = req.value("local", std::string{});
-                    if (local.empty()) {
-                        local = (std::filesystem::path(cfg.dir) / std::filesystem::path(remote).filename()).string();
-                    }
-                    uint64_t bytes = 0;
-                    if (!mc->client->download_file(remote, local, bytes, rerr)) return err_json(rerr);
-                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"remote", remote}, {"local", local}, {"bytes", bytes}});
+                    return pool_actor.exec([&]() {
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        std::string remote = req.value("remote", std::string{});
+                        std::string local  = req.value("local", std::string{});
+                        if (local.empty()) {
+                            local = (std::filesystem::path(cfg.dir) / std::filesystem::path(remote).filename()).string();
+                        }
+                        uint64_t bytes = 0;
+                        if (!mc->client->download_file(remote, local, bytes, rerr)) return err_json(rerr);
+                        return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"remote", remote}, {"local", local}, {"bytes", bytes}});
+                    });
                 }
                 if (op == "delete_file") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 rerr;
-                    ManagedConn*                mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    std::string remote = req.value("remote", std::string{});
-                    if (!mc->client->delete_file(remote, rerr)) return err_json(rerr);
-                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"deleted", remote}});
+                    return pool_actor.exec([&]() {
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(req.value("ref", std::string{}), default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        std::string remote = req.value("remote", std::string{});
+                        if (!mc->client->delete_file(remote, rerr)) return err_json(rerr);
+                        return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"deleted", remote}});
+                    });
                 }
                 if (op == "get_file") {
-                    std::lock_guard<std::mutex> lk(pool_mtx);
-                    std::string                 raw_p = req.value("path", std::string{});
-                    std::string                 local = req.value("local", std::string{});
-                    auto [sel, clean_p] = split_var_selector(raw_p);
-                    std::string  rerr;
-                    ManagedConn* mc = resolve_conn(sel, default_id, rerr);
-                    if (!mc) return err_json(rerr);
-                    uint64_t bytes = 0;
-                    if (!mc->client->read_var_to_file(clean_p, local, bytes, rerr)) return err_json(rerr);
-                    return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"path", clean_p}, {"local", local}, {"bytes", bytes}});
+                    return pool_actor.exec([&]() {
+                        std::string raw_p = req.value("path", std::string{});
+                        std::string local = req.value("local", std::string{});
+                        auto [sel, clean_p] = split_var_selector(raw_p);
+                        std::string  rerr;
+                        ManagedConn* mc = resolve_conn(sel, default_id, rerr);
+                        if (!mc) return err_json(rerr);
+                        uint64_t bytes = 0;
+                        if (!mc->client->read_var_to_file(clean_p, local, bytes, rerr)) return err_json(rerr);
+                        return ok_json({{"id", mc->id}, {"alias", mc->alias}, {"path", clean_p}, {"local", local}, {"bytes", bytes}});
+                    });
                 }
 
                 return err_json("Operacao IPC desconhecida no client daemon: '" + op + "'");
@@ -497,10 +515,9 @@ namespace erim::mms
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
         if (ipc_failed.load(std::memory_order_acquire)) {
             err_out = ipc_err;
-            {
-                std::lock_guard<std::mutex> lk(pool_mtx);
+            pool_actor.exec([&]() {
                 for (auto& [_, mc] : pool) if (mc.client) mc.client->disconnect();
-            }
+            });
             if (ipc_thread.joinable()) ipc_thread.join();
             erim::net::shutdown_network();
             return false;
@@ -525,13 +542,12 @@ namespace erim::mms
 
         stop_flag.store(true, std::memory_order_release);
         if (ipc_thread.joinable()) ipc_thread.join();
-        {
-            std::lock_guard<std::mutex> lk(pool_mtx);
+        pool_actor.exec([&]() {
             for (auto& [_, mc] : pool) {
                 if (mc.client) mc.client->disconnect();
             }
             pool.clear();
-        }
+        });
         erim::reg::unregister_pid(rec.pid);
         if (cfg.is_temp_dir && !cfg.dir.empty()) {
             std::error_code rem_ec;
