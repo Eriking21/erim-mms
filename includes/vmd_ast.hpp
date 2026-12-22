@@ -279,7 +279,7 @@ namespace erim::mms
         static nlohmann::json node_to_json(const AstNode& node);
 
        private:
-        mutable erim::lf::MpscActor    m_actor;
+        mutable erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_actor;
         AstNode                        m_root;
         std::map<std::string, TypeDef> m_types;
 

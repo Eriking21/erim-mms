@@ -448,7 +448,7 @@ namespace
         erim::net::socket_t            m_listen_fd{erim::net::kInvalidSocket};
         std::atomic<bool>              m_running{false};
         std::thread                    m_accept_thread;
-        erim::lf::MpscActor            m_sess_actor;
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_sess_actor;
         std::shared_ptr<MmsConnection> m_active_conn;
 
         bool is_peer_authorized(

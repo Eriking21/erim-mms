@@ -84,8 +84,8 @@ namespace erim::mms
                            ? erim::reg::make_ipc_id("client", cfg.dir)
                            : cfg.ipc_id;
 
-        erim::lf::MpscActor                pool_actor;
-        erim::lf::MpscActor                log_file_actor;
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> pool_actor;
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::FILE_MANAGERS>          log_file_actor;
         std::map<uint32_t, ManagedConn>    pool;
         uint32_t                           next_id = 1;
         std::atomic<uint64_t>              report_count{0};
@@ -129,25 +129,24 @@ namespace erim::mms
 
                 erim::log::append_event(port, "CLIENT-REPORT", tag + " " + target_str + " | " + path + " = " + vs);
 
-                log_file_actor.exec([&]() {
+                std::string log_line = "[" + ts + "] [" + tag + " " + target_str + "] " + path + " = " + vs + "\n";
+                std::string json_line = json{
+                    {"ts", ts},
+                    {"id", assigned_id},
+                    {"alias", alias_copy},
+                    {"target", target_str},
+                    {"path", path},
+                    {"value", val}
+                }.dump() + "\n";
+
+                log_file_actor.post([reports_log_path, reports_jsonl_path, log_line = std::move(log_line), json_line = std::move(json_line)]() {
                     {
                         std::ofstream fout(reports_log_path, std::ios::out | std::ios::app);
-                        if (fout) {
-                            fout << "[" << ts << "] [" << tag << " " << target_str << "] " << path << " = " << vs << "\n";
-                        }
+                        if (fout) fout << log_line;
                     }
                     {
                         std::ofstream jout(reports_jsonl_path, std::ios::out | std::ios::app);
-                        if (jout) {
-                            jout << json{
-                                {"ts", ts},
-                                {"id", assigned_id},
-                                {"alias", alias_copy},
-                                {"target", target_str},
-                                {"path", path},
-                                {"value", val}
-                            }.dump() << "\n";
-                        }
+                        if (jout) jout << json_line;
                     }
                 });
             });

@@ -81,7 +81,7 @@ namespace erim::mms
         std::atomic<uint32_t>                     m_next_invoke{1};
         std::thread                               m_reader_thread;
 
-        erim::lf::MpscActor                       m_cb_actor;
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_cb_actor;
         ReportCallback                            m_report_cb;
 
         std::array<PendingSlot, kMaxPendingSlots> m_pending_slots;

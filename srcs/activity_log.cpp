@@ -10,7 +10,8 @@ namespace erim::log
 {
     namespace
     {
-        erim::lf::MpscActor g_log_actor;
+        // Bucket dedicado na FILE_MANAGERS: append/clear são 100% assíncronos via Ticket!
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::FILE_MANAGERS> g_log_bucket;
 
         std::filesystem::path log_path() {
             return erim::proc::get_state_directory() / "activity.log";
@@ -18,15 +19,27 @@ namespace erim::log
     } // namespace
 
     void append_event(uint16_t port, std::string_view tag, std::string_view detail) {
-        g_log_actor.exec([&]() {
+        std::string line;
+        line.reserve(64u + tag.size() + detail.size());
+        line += "[";
+        line += erim::reg::current_timestamp();
+        line += "] [:";
+        line += std::to_string(port);
+        line += "] [";
+        line += tag;
+        line += "] ";
+        line += detail;
+        line += "\n";
+
+        g_log_bucket.post([line = std::move(line)]() {
             std::ofstream fout(log_path(), std::ios::out | std::ios::app);
             if (!fout) return;
-            fout << "[" << erim::reg::current_timestamp() << "] [:" << port << "] [" << tag << "] " << detail << "\n";
+            fout << line;
         });
     }
 
     std::vector<std::string> read_recent_lines(size_t max_lines) {
-        return g_log_actor.exec([&]() -> std::vector<std::string> {
+        return g_log_bucket.exec([max_lines]() -> std::vector<std::string> {
             std::vector<std::string> lines;
             std::ifstream            fin(log_path());
             if (!fin) return lines;
@@ -43,7 +56,7 @@ namespace erim::log
     }
 
     void clear_log() {
-        g_log_actor.exec([&]() {
+        g_log_bucket.post([]() {
             std::ofstream fout(log_path(), std::ios::out | std::ios::trunc);
         });
     }

@@ -712,7 +712,7 @@ namespace erim::mms
         if (on_ready) on_ready();
 
         // Active client sessions list + background BufTm on-change InformationReport scheduler
-        erim::lf::MpscActor                         sessions_actor;
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> sessions_actor;
         std::vector<std::shared_ptr<ClientSession>> sessions;
         uint64_t                                    next_client_id = 1;
 

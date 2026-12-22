@@ -1,9 +1,12 @@
 #pragma once
 
+#include "tickets.hxx"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <new>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -23,19 +26,22 @@ namespace erim::lf
     }
 
     // =========================================================================
-    // Lock-free MPSC queue: intrusive atomic Node* head + CAS push +
-    // exchange(nullptr) FIFO drain.
+    // Lock-free MPSC queue (0 CAS, 0 reversão, FIFO puro):
+    //   - Escrita: rouba placeholder anterior (1 XCHG) e liga prev->next = node.
+    //   - Leitura (single-thread): consome prefixo não-fragmentado a partir de
+    //     m_first enquanto m_first->next != nullptr; o último node vira o novo
+    //     node vazio (m_first).
     // =========================================================================
     template <typename T>
     class MpscQueue {
        public:
-        constexpr MpscQueue() noexcept = default;
+        MpscQueue() noexcept = default;
 
         ~MpscQueue() noexcept {
-            Node* cur = m_head.exchange(nullptr, std::memory_order_acq_rel);
+            Node* cur = m_first;
             while (cur) {
-                Node* next = cur->next;
-                delete cur;
+                Node* next = cur->next.load(std::memory_order_relaxed);
+                if (cur != &m_stub) delete cur;
                 cur = next;
             }
         }
@@ -45,104 +51,148 @@ namespace erim::lf
 
         template <typename U>
         void push(U&& value) {
-            Node* node = new Node{nullptr, std::forward<U>(value)};
-            Node* old  = m_head.load(std::memory_order_relaxed);
-            do {
-                node->next = old;
-            } while (!m_head.compare_exchange_weak(
-                old, node, std::memory_order_release, std::memory_order_relaxed
-            ));
+            Node* node = new Node{};
+            node->value.emplace(std::forward<U>(value));
+            // 1. Rouba placeholder anterior (1 único XCHG, 0 CAS)
+            Node* prev = m_placeholder.exchange(node, std::memory_order_acq_rel);
+            // 2. Regista-se no next do anterior (monta a sequência linear)
+            prev->next.store(node, std::memory_order_release);
         }
 
         [[nodiscard]] bool empty_approx() const noexcept {
-            return m_head.load(std::memory_order_acquire) == nullptr;
+            return m_first->next.load(std::memory_order_acquire) == nullptr;
         }
 
         template <typename Fn>
         size_t drain_fifo(Fn&& fn) {
-            Node* list = m_head.exchange(nullptr, std::memory_order_acq_rel);
-            if (!list) return 0;
-
-            // Reverse LIFO push stack into FIFO order
-            Node* fifo = nullptr;
-            while (list) {
-                Node* next = list->next;
-                list->next = fifo;
-                fifo       = list;
-                list       = next;
-            }
-
             size_t count = 0;
-            try {
-                while (fifo) {
-                    Node* next = fifo->next;
-                    fn(std::move(fifo->value));
-                    delete fifo;
-                    fifo = next;
-                    ++count;
-                }
-            } catch (...) {
-                while (fifo) {
-                    Node* next = fifo->next;
-                    delete fifo;
-                    fifo = next;
-                }
-                throw;
+            while (Node* next = m_first->next.load(std::memory_order_acquire)) {
+                Node* old = m_first;
+                m_first   = next;
+                if (old != &m_stub) delete old;
+                T val = std::move(*next->value);
+                next->value.reset(); // next passa a ser o novo node vazio
+                fn(std::move(val));
+                ++count;
             }
             return count;
         }
 
        private:
         struct Node {
-            Node* next;
-            T     value;
+            std::atomic<Node*> next{nullptr};
+            std::optional<T>   value{};
         };
 
-        std::atomic<Node*> m_head{nullptr};
+        Node                        m_stub{};
+        alignas(64) std::atomic<Node*> m_placeholder{&m_stub};
+        alignas(64) Node*              m_first{&m_stub};
     };
 
     // =========================================================================
-    // High-throughput Single-Owner MPSC Flat-Combining Actor (0 mutex):
-    //   - Uncontended fast path: 1 atomic exchange -> executes fn() inline
-    //     without pushing OpNode (~10-15 ns, faster than std::mutex!).
-    //   - Contended flat-combining path: callers push stack OpNode via CAS;
-    //     the single drainer executes the entire batch in L1 cache and wakes
-    //     sleeping waiters ONCE per batch (zero thundering-herd syscalls!).
-    //   - Brief adaptive spin (~128 pauses) before passive C++20 atomic::wait.
+    // Bucket Nativo de Tickets por Dispositivo/Recurso (0 mutex, 0 CAS, FIFO puro):
+    //   - Escrita (qualquer thread): rouba m_placeholder anterior (1 XCHG),
+    //     regista-se em prev->next = node e sinaliza m_linked_seq / m_scheduled.
+    //     Se o bucket estava parado, atira 1 único Ticket (16 B) na TargetPool.
+    //   - Leitura (single-thread por device): avança m_first enquanto existir
+    //     m_first->next (apenas a parte não-fragmentada, 0 spin, 0 reversão);
+    //     o último node executado vira o novo node vazio em m_first.
+    //   - post(fn): fire-and-forget 100% assíncrono (wait-free, 0 CAS).
+    //   - exec(fn): fast-path inline sem contenção (0 alloc); sob contenção
+    //     enfileira no bucket via Ticket e aguarda conclusão (reentrante).
+    //   - Fallback inline seguro se a Pool não estiver arrancada.
     // =========================================================================
-    class MpscActor {
+    template <erim::tickets::PoolNumber TargetPool = erim::tickets::PoolNumber::COMMUNICATION_MANAGERS>
+    class TicketBucket {
        public:
-        constexpr MpscActor() noexcept = default;
-        MpscActor(const MpscActor&)            = delete;
-        MpscActor& operator=(const MpscActor&) = delete;
+        TicketBucket() noexcept = default;
 
+        ~TicketBucket() noexcept {
+            // Aguarda qualquer ticket de drenagem em voo antes de destruir o bucket (0 UAF!)
+            while (m_inflight.load(std::memory_order_acquire) != 0u) {
+                const uint32_t cur = m_inflight.load(std::memory_order_acquire);
+                if (cur == 0u) break;
+                m_inflight.wait(cur, std::memory_order_relaxed);
+            }
+            OpNode* cur = m_first;
+            while (cur) {
+                OpNode* nxt = cur->next.load(std::memory_order_relaxed);
+                if (cur->destroy_self) cur->destroy_self(cur);
+                cur = nxt;
+            }
+        }
+
+        TicketBucket(const TicketBucket&)            = delete;
+        TicketBucket& operator=(const TicketBucket&) = delete;
+
+        // Fire-and-forget 100% assíncrono: escreve direto na linked list (1 XCHG) + 1 Ticket se parado
+        template <typename Fn>
+        void post(Fn&& fn) const noexcept {
+            using F = std::decay_t<Fn>;
+            struct HeapOp final : OpNode {
+                F func;
+                explicit HeapOp(Fn&& f) : func(std::forward<Fn>(f)) {
+                    this->ctx          = this;
+                    this->invoke       = +[](void* p) noexcept {
+                        try { static_cast<HeapOp*>(p)->func(); } catch (...) {}
+                    };
+                    this->destroy_self = +[](OpNode* p) noexcept { delete static_cast<HeapOp*>(p); };
+                }
+            };
+            auto* node = new (std::nothrow) HeapOp(std::forward<Fn>(fn));
+            if (!node) return;
+
+            push_node(node);
+            schedule_or_drain_inline();
+        }
+
+        // Execução ordenada no bucket via Ticket na TargetPool (com reentrância segura)
         template <typename Fn>
         auto exec(Fn&& fn) const noexcept(noexcept(fn())) -> decltype(fn()) {
             using Ret                  = decltype(fn());
             constexpr bool is_noexcept = noexcept(fn());
 
-            // ── Fast path (uncontended): direct inline execution, 0 OpNode push!
-            if (m_head.load(std::memory_order_relaxed) == nullptr
-                && !m_draining.exchange(true, std::memory_order_acquire)) {
-                struct FastRelease {
-                    const MpscActor* self;
-                    ~FastRelease() noexcept {
-                        if (self->m_head.load(std::memory_order_acquire) != nullptr) {
-                            self->drain_loop();
-                        } else {
-                            self->m_draining.store(false, std::memory_order_release);
-                            std::atomic_thread_fence(std::memory_order_seq_cst);
-                            if (self->m_head.load(std::memory_order_acquire) != nullptr
-                                && !self->m_draining.exchange(true, std::memory_order_acquire)) {
-                                self->drain_loop();
-                            }
-                        }
-                    }
-                } guard{this};
+            // Reentrante: já estamos na thread da Pool que está a drenar ESTE bucket!
+            if (current_draining_bucket() == this) {
                 return fn();
             }
 
-            // ── Contended flat-combining path ────────────────────────────────
+            // Se a Pool não tem workers (CLI/teste sem RuntimeGuard), drena inline sem bloquear
+            auto& pool = erim::tickets::pool(TargetPool);
+            if (pool.get_readers() == 0u) {
+                return exec_inline_fallback(std::forward<Fn>(fn));
+            }
+
+            // Fast path síncrono sem contenção: bucket livre e vazio -> corre inline (0 alloc, 0 ping-pong!)
+            if (m_scheduled.load(std::memory_order_relaxed) == 0u
+                && m_scheduled.exchange(1u, std::memory_order_acquire) == 0u) {
+                if (m_first->next.load(std::memory_order_acquire) == nullptr) {
+                    const void* prev          = current_draining_bucket();
+                    current_draining_bucket() = this;
+                    struct InlineGuard {
+                        const TicketBucket*          self;
+                        erim::tickets::Ticket::Pool* target_pool;
+                        const void*                  prev_b;
+                        ~InlineGuard() noexcept {
+                            current_draining_bucket() = prev_b;
+                            const uint64_t seq_now = self->m_linked_seq.load(std::memory_order_acquire);
+                            if (self->m_first->next.load(std::memory_order_acquire) != nullptr) {
+                                // Já temos m_scheduled==1 -> entrega continuação via 1 Ticket na TargetPool!
+                                self->dispatch_ticket_locked(*target_pool);
+                            } else {
+                                self->m_scheduled.store(0u, std::memory_order_seq_cst);
+                                if (self->m_linked_seq.load(std::memory_order_seq_cst) != seq_now) {
+                                    self->schedule_ticket(*target_pool);
+                                }
+                            }
+                        }
+                    } guard{this, &pool, prev};
+                    return fn();
+                }
+                // Havia nós pendentes já ligados: entrega continuação à TargetPool
+                dispatch_ticket_locked(pool);
+            }
+
             struct VoidBox {};
             using ResultBox = std::conditional_t<std::is_void_v<Ret>, VoidBox, std::optional<Ret>>;
 
@@ -151,59 +201,45 @@ namespace erim::lf
 
             auto runner = [&]() noexcept {
                 if constexpr (is_noexcept) {
-                    if constexpr (std::is_void_v<Ret>) {
-                        fn();
-                    } else {
-                        result.emplace(fn());
-                    }
+                    if constexpr (std::is_void_v<Ret>) fn();
+                    else                               result.emplace(fn());
                 } else {
                     try {
-                        if constexpr (std::is_void_v<Ret>) {
-                            fn();
-                        } else {
-                            result.emplace(fn());
-                        }
+                        if constexpr (std::is_void_v<Ret>) fn();
+                        else                               result.emplace(fn());
                     } catch (...) {
                         ex_ptr = std::current_exception();
                     }
                 }
             };
 
-            OpNode my_node;
-            my_node.ctx    = &runner;
-            my_node.invoke = [](void* p) noexcept { (*static_cast<decltype(runner)*>(p))(); };
+            std::atomic<bool> done{false};
+            auto* my_node         = new OpNode{};
+            my_node->ctx          = &runner;
+            my_node->invoke       = +[](void* p) noexcept { (*static_cast<decltype(runner)*>(p))(); };
+            my_node->destroy_self = +[](OpNode* p) noexcept { delete p; };
+            my_node->done_ptr     = &done;
 
-            OpNode* old = m_head.load(std::memory_order_relaxed);
-            do {
-                my_node.next = old;
-            } while (!m_head.compare_exchange_weak(
-                old, &my_node, std::memory_order_release, std::memory_order_relaxed
-            ));
-            std::atomic_thread_fence(std::memory_order_seq_cst);
+            push_node(my_node);
+            schedule_ticket(pool);
 
-            if (!m_draining.exchange(true, std::memory_order_acquire)) {
-                drain_loop();
-            } else {
-                // Brief pause spin avoids OS WaitOnAddress for sub-microsecond ops
-                for (uint32_t spin = 0u; spin < 128u; ++spin) {
-                    if (my_node.done.load(std::memory_order_acquire)) goto finished;
-                    cpu_pause();
-                }
-                m_waiters.fetch_add(1u, std::memory_order_acq_rel);
-                std::atomic_thread_fence(std::memory_order_seq_cst);
-                while (!my_node.done.load(std::memory_order_acquire)) {
-                    const uint32_t seq = m_wake_seq.load(std::memory_order_acquire);
-                    if (my_node.done.load(std::memory_order_acquire)) break;
-                    m_wake_seq.wait(seq, std::memory_order_relaxed);
-                }
-                m_waiters.fetch_sub(1u, std::memory_order_relaxed);
+            // Spin curto (~128 pauses) evita syscall WaitOnAddress em ops sub-microsegundo
+            for (uint32_t spin = 0u; spin < 128u; ++spin) {
+                if (done.load(std::memory_order_acquire)) goto finished;
+                cpu_pause();
             }
+            m_waiters.fetch_add(1u, std::memory_order_acq_rel);
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            while (!done.load(std::memory_order_acquire)) {
+                const uint32_t seq = m_wake_seq.load(std::memory_order_acquire);
+                if (done.load(std::memory_order_acquire)) break;
+                m_wake_seq.wait(seq, std::memory_order_relaxed);
+            }
+            m_waiters.fetch_sub(1u, std::memory_order_relaxed);
 
         finished:
             if constexpr (!is_noexcept) {
-                if (ex_ptr) {
-                    std::rethrow_exception(ex_ptr);
-                }
+                if (ex_ptr) std::rethrow_exception(ex_ptr);
             }
             if constexpr (!std::is_void_v<Ret>) {
                 return std::move(*result);
@@ -212,55 +248,201 @@ namespace erim::lf
 
        private:
         struct OpNode {
-            OpNode*           next{nullptr};
-            void*             ctx{nullptr};
+            std::atomic<OpNode*> next{nullptr};
+            void*                ctx{nullptr};
             void (*invoke)(void*) noexcept {nullptr};
-            std::atomic<bool> done{false};
+            void (*destroy_self)(OpNode*) noexcept {nullptr}; // non-null p/ heap nodes (0 para m_stub)
+            std::atomic<bool>*   done_ptr{nullptr};           // non-null apenas p/ exec() síncrono
         };
 
+        // Layout compatível com GalleryJob em erim_gallery.dll (primeiros 2 campos: fn, ctx)
+        struct BucketJob {
+            void (*fn)(void*) noexcept {nullptr};
+            void* ctx{nullptr};
+        };
+
+        static const void*& current_draining_bucket() noexcept {
+            static thread_local const void* tl_bucket{nullptr};
+            return tl_bucket;
+        }
+
+        // Escrita (qualquer thread): 1 XCHG em m_placeholder + regista-se em prev->next (0 CAS)
+        void push_node(OpNode* node) const noexcept {
+            node->next.store(nullptr, std::memory_order_relaxed);
+            OpNode* prev = m_placeholder.exchange(node, std::memory_order_acq_rel);
+            prev->next.store(node, std::memory_order_release);
+            m_linked_seq.fetch_add(1u, std::memory_order_seq_cst);
+        }
+
+        void dispatch_ticket_locked(erim::tickets::Ticket::Pool& pool) const noexcept {
+            m_inflight.fetch_add(1u, std::memory_order_acq_rel);
+            erim::tickets::Ticket tk{};
+            tk.head = erim::tickets::Ticket::Head::make(
+                erim::tickets::ServiceId::Device,
+                (uint8_t)erim::tickets::DeviceTask::GalleryOp,
+                TargetPool
+            );
+            tk.idx       = 0xFFFFFFFDu; // bucket drain (não toca em done do job!)
+            tk.value.ptr = (void*)&m_job;
+            pool.store(tk);
+        }
+
+        void schedule_ticket(erim::tickets::Ticket::Pool& pool) const noexcept {
+            if (m_scheduled.load(std::memory_order_seq_cst) != 0u) return;
+            if (m_scheduled.exchange(1u, std::memory_order_acq_rel) != 0u) return;
+            dispatch_ticket_locked(pool);
+        }
+
+        void schedule_or_drain_inline() const noexcept {
+            auto& pool = erim::tickets::pool(TargetPool);
+            if (pool.get_readers() > 0u) {
+                schedule_ticket(pool);
+            } else if (m_scheduled.load(std::memory_order_seq_cst) == 0u
+                       && m_scheduled.exchange(1u, std::memory_order_acq_rel) == 0u) {
+                drain_loop();
+            }
+        }
+
+        template <typename Fn>
+        auto exec_inline_fallback(Fn&& fn) const noexcept(noexcept(fn())) -> decltype(fn()) {
+            using Ret                  = decltype(fn());
+            constexpr bool is_noexcept = noexcept(fn());
+
+            if (m_scheduled.load(std::memory_order_relaxed) == 0u
+                && m_scheduled.exchange(1u, std::memory_order_acquire) == 0u) {
+                if (m_first->next.load(std::memory_order_acquire) == nullptr) {
+                    const void* prev          = current_draining_bucket();
+                    current_draining_bucket() = this;
+                    struct Guard {
+                        const TicketBucket* self;
+                        const void*         prev_b;
+                        ~Guard() noexcept {
+                            self->drain_loop_after_inline();
+                            current_draining_bucket() = prev_b;
+                        }
+                    } g{this, prev};
+                    return fn();
+                }
+                drain_loop();
+            }
+
+            struct VoidBox {};
+            using ResultBox = std::conditional_t<std::is_void_v<Ret>, VoidBox, std::optional<Ret>>;
+            ResultBox          result{};
+            std::exception_ptr ex_ptr{};
+            auto runner = [&]() noexcept {
+                if constexpr (is_noexcept) {
+                    if constexpr (std::is_void_v<Ret>) fn();
+                    else                               result.emplace(fn());
+                } else {
+                    try {
+                        if constexpr (std::is_void_v<Ret>) fn();
+                        else                               result.emplace(fn());
+                    } catch (...) {
+                        ex_ptr = std::current_exception();
+                    }
+                }
+            };
+            std::atomic<bool> done{false};
+            auto* my_node         = new OpNode{};
+            my_node->ctx          = &runner;
+            my_node->invoke       = +[](void* p) noexcept { (*static_cast<decltype(runner)*>(p))(); };
+            my_node->destroy_self = +[](OpNode* p) noexcept { delete p; };
+            my_node->done_ptr     = &done;
+            push_node(my_node);
+            if (m_scheduled.load(std::memory_order_seq_cst) == 0u
+                && m_scheduled.exchange(1u, std::memory_order_acquire) == 0u) {
+                drain_loop();
+            } else {
+                for (uint32_t spin = 0u; spin < 128u; ++spin) {
+                    if (done.load(std::memory_order_acquire)) goto done_fb;
+                    cpu_pause();
+                }
+                m_waiters.fetch_add(1u, std::memory_order_acq_rel);
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                while (!done.load(std::memory_order_acquire)) {
+                    const uint32_t seq = m_wake_seq.load(std::memory_order_acquire);
+                    if (done.load(std::memory_order_acquire)) break;
+                    m_wake_seq.wait(seq, std::memory_order_relaxed);
+                }
+                m_waiters.fetch_sub(1u, std::memory_order_relaxed);
+            }
+        done_fb:
+            if constexpr (!is_noexcept) {
+                if (ex_ptr) std::rethrow_exception(ex_ptr);
+            }
+            if constexpr (!std::is_void_v<Ret>) {
+                return std::move(*result);
+            }
+        }
+
+        static void drain_trampoline(void* p) noexcept {
+            const auto* self = static_cast<const TicketBucket*>(p);
+            self->drain_loop();
+            if (self->m_inflight.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                self->m_inflight.notify_all();
+            }
+        }
+
+        void drain_loop_after_inline() const noexcept {
+            const uint64_t seq = m_linked_seq.load(std::memory_order_acquire);
+            if (m_first->next.load(std::memory_order_acquire) != nullptr) {
+                drain_loop();
+            } else {
+                m_scheduled.store(0u, std::memory_order_seq_cst);
+                if (m_linked_seq.load(std::memory_order_seq_cst) != seq
+                    && m_scheduled.exchange(1u, std::memory_order_acquire) == 0u) {
+                    drain_loop();
+                }
+            }
+        }
+
+        // Leitura (single-thread por device): executa apenas o prefixo não-fragmentado (enquanto existir next)
         void drain_loop() const noexcept {
+            const void* prev          = current_draining_bucket();
+            current_draining_bucket() = this;
             for (;;) {
-                OpNode* list = m_head.exchange(nullptr, std::memory_order_acq_rel);
-                if (list) {
-                    // Reverse LIFO -> FIFO
-                    OpNode* fifo = nullptr;
-                    while (list) {
-                        OpNode* next = list->next;
-                        list->next   = fifo;
-                        fifo         = list;
-                        list         = next;
-                    }
+                bool     any_sync = false;
+                uint64_t seq      = m_linked_seq.load(std::memory_order_acquire);
+                for (;;) {
+                    OpNode* next = m_first->next.load(std::memory_order_acquire);
+                    if (!next) break;
+                    OpNode* old = m_first;
+                    m_first     = next; // next vira o novo node vazio em m_first!
+                    if (old->destroy_self) old->destroy_self(old);
 
-                    while (fifo) {
-                        OpNode* cur = fifo;
-                        fifo        = fifo->next;
-                        cur->invoke(cur->ctx);
-                        cur->done.store(true, std::memory_order_release);
+                    next->invoke(next->ctx);
+                    if (next->done_ptr) {
+                        any_sync = true;
+                        next->done_ptr->store(true, std::memory_order_release);
+                        next->done_ptr = nullptr;
                     }
-
-                    // Wake sleeping waiters ONCE per drained batch (0 syscalls when m_waiters == 0!)
+                    seq = m_linked_seq.load(std::memory_order_acquire);
+                }
+                if (any_sync) {
                     std::atomic_thread_fence(std::memory_order_seq_cst);
                     if (m_waiters.load(std::memory_order_acquire) > 0u) {
                         m_wake_seq.fetch_add(1u, std::memory_order_release);
                         m_wake_seq.notify_all();
                     }
-                    continue;
                 }
 
-                m_draining.store(false, std::memory_order_release);
-                std::atomic_thread_fence(std::memory_order_seq_cst);
-                if (m_head.load(std::memory_order_acquire) == nullptr) {
-                    break;
-                }
-                if (m_draining.exchange(true, std::memory_order_acquire)) {
-                    break;
-                }
+                // Parou em m_first->next == nullptr. NÃO toca mais em m_first após soltar m_scheduled!
+                m_scheduled.store(0u, std::memory_order_seq_cst);
+                if (m_linked_seq.load(std::memory_order_seq_cst) == seq) break;
+                if (m_scheduled.exchange(1u, std::memory_order_acquire) != 0u) break;
             }
+            current_draining_bucket() = prev;
         }
 
-        mutable std::atomic<OpNode*>  m_head{nullptr};
-        mutable std::atomic<bool>     m_draining{false};
-        mutable std::atomic<uint32_t> m_waiters{0u};
-        mutable std::atomic<uint32_t> m_wake_seq{0u};
+        mutable OpNode                         m_stub{};
+        mutable BucketJob                      m_job{ &TicketBucket::drain_trampoline, (void*)this };
+        alignas(64) mutable std::atomic<OpNode*>  m_placeholder{&m_stub};
+        mutable std::atomic<uint64_t>          m_linked_seq{0u};
+        mutable std::atomic<uint32_t>          m_scheduled{0u};
+        mutable std::atomic<uint32_t>          m_inflight{0u};
+        mutable std::atomic<uint32_t>          m_waiters{0u};
+        mutable std::atomic<uint32_t>          m_wake_seq{0u};
+        alignas(64) mutable OpNode*            m_first{&m_stub};
     };
 } // namespace erim::lf

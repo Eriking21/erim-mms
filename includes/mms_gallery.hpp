@@ -362,12 +362,12 @@ namespace erim::mms
         std::atomic<size_t> m_client_count{0};
         std::thread         m_accept_thread;
 
-        erim::lf::MpscActor                       m_vars_write_actor;
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_vars_write_actor;
         std::atomic<const VarRegistry*>           m_vars_snapshot{nullptr}; // 100% wait-free raw ptr (0 refcount bounce!)
         std::vector<std::unique_ptr<VarRegistry>> m_vars_owned;
         std::atomic<uint64_t>                     m_vars_epoch{1};
 
-        erim::lf::MpscActor                   m_sessions_actor;
+        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_sessions_actor;
         std::vector<std::shared_ptr<Session>> m_sessions;
 
         std::vector<const erim::gallery::Snap*> m_dirty_snaps;
