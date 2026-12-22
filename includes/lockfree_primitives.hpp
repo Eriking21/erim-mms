@@ -214,10 +214,10 @@ namespace erim::lf
             };
 
             std::atomic<bool> done{false};
-            auto* my_node         = new OpNode{};
+            auto* my_node         = alloc_sync_node();
             my_node->ctx          = &runner;
             my_node->invoke       = +[](void* p) noexcept { (*static_cast<decltype(runner)*>(p))(); };
-            my_node->destroy_self = +[](OpNode* p) noexcept { delete p; };
+            my_node->destroy_self = &free_sync_node;
             my_node->done_ptr     = &done;
 
             push_node(my_node);
@@ -260,6 +260,99 @@ namespace erim::lf
             void (*fn)(void*) noexcept {nullptr};
             void* ctx{nullptr};
         };
+
+        // Cache lock-free 2-níveis para OpNode síncrono (0 new/delete no caminho quente, 0 ABA!)
+        struct GlobalSyncNodeCache {
+            static constexpr uint32_t kCap  = 128u;
+            static constexpr uint32_t kMask = kCap - 1u;
+            std::atomic<bool>                 alive{true};
+            alignas(64) std::atomic<uint32_t> push_pos{0u};
+            alignas(64) std::atomic<uint32_t> pop_pos{0u};
+            alignas(64) std::atomic<OpNode*>  slots[kCap]{};
+
+            static inline constexpr uint32_t spread(uint32_t raw) noexcept {
+                return (((raw & 15u) << 3u) | ((raw >> 4u) & 7u)) & kMask;
+            }
+
+            ~GlobalSyncNodeCache() noexcept {
+                alive.store(false, std::memory_order_release);
+                for (uint32_t i = 0u; i < kCap; ++i) {
+                    if (OpNode* p = slots[i].exchange(nullptr, std::memory_order_acq_rel)) delete p;
+                }
+            }
+
+            inline OpNode* pop() noexcept {
+                if (!alive.load(std::memory_order_acquire)) return nullptr;
+                const uint32_t base = pop_pos.fetch_add(1u, std::memory_order_relaxed);
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    auto& s = slots[spread(base + k)];
+                    if (s.load(std::memory_order_relaxed) != nullptr) {
+                        if (OpNode* p = s.exchange(nullptr, std::memory_order_acq_rel)) return p;
+                    }
+                }
+                return nullptr;
+            }
+
+            inline bool push(OpNode* p) noexcept {
+                if (!p || !alive.load(std::memory_order_acquire)) return false;
+                const uint32_t base = push_pos.fetch_add(1u, std::memory_order_relaxed);
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    auto&   s        = slots[spread(base + k)];
+                    OpNode* expected = nullptr;
+                    if (s.load(std::memory_order_relaxed) == nullptr
+                        && s.compare_exchange_strong(expected, p,
+                                                     std::memory_order_acq_rel,
+                                                     std::memory_order_relaxed)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        };
+
+        static GlobalSyncNodeCache& global_sync_cache() noexcept {
+            static GlobalSyncNodeCache cache{};
+            return cache;
+        }
+
+        struct LocalSyncNodeCache {
+            static constexpr uint32_t kLocalCap = 16u;
+            OpNode*  nodes[kLocalCap]{};
+            uint32_t count{0u};
+            ~LocalSyncNodeCache() noexcept {
+                auto& gc = global_sync_cache();
+                for (uint32_t i = 0u; i < count; ++i) {
+                    if (!gc.push(nodes[i])) delete nodes[i];
+                }
+                count = 0u;
+            }
+        };
+
+        static LocalSyncNodeCache& local_sync_cache() noexcept {
+            static thread_local LocalSyncNodeCache tl{};
+            return tl;
+        }
+
+        static OpNode* alloc_sync_node() noexcept {
+            auto& tl = local_sync_cache();
+            if (tl.count > 0u) return tl.nodes[--tl.count];
+            if (OpNode* p = global_sync_cache().pop()) return p;
+            return new OpNode{};
+        }
+
+        static void free_sync_node(OpNode* p) noexcept {
+            if (!p) return;
+            auto& gc = global_sync_cache();
+            if (gc.alive.load(std::memory_order_acquire)) {
+                auto& tl = local_sync_cache();
+                if (tl.count < LocalSyncNodeCache::kLocalCap) {
+                    tl.nodes[tl.count++] = p;
+                    return;
+                }
+                if (gc.push(p)) return;
+            }
+            delete p;
+        }
 
         static const void*& current_draining_bucket() noexcept {
             static thread_local const void* tl_bucket{nullptr};
@@ -344,10 +437,10 @@ namespace erim::lf
                 }
             };
             std::atomic<bool> done{false};
-            auto* my_node         = new OpNode{};
+            auto* my_node         = alloc_sync_node();
             my_node->ctx          = &runner;
             my_node->invoke       = +[](void* p) noexcept { (*static_cast<decltype(runner)*>(p))(); };
-            my_node->destroy_self = +[](OpNode* p) noexcept { delete p; };
+            my_node->destroy_self = &free_sync_node;
             my_node->done_ptr     = &done;
             push_node(my_node);
             if (m_scheduled.load(std::memory_order_seq_cst) == 0u
