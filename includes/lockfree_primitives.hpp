@@ -255,7 +255,7 @@ namespace erim::lf
             std::atomic<bool>*   done_ptr{nullptr};           // non-null apenas p/ exec() síncrono
         };
 
-        // Layout compatível com GalleryJob em erim_gallery.dll (primeiros 2 campos: fn, ctx)
+        // Layout compatível com GalleryJob em erim_snapshot.dll (primeiros 2 campos: fn, ctx)
         struct BucketJob {
             void (*fn)(void*) noexcept {nullptr};
             void* ctx{nullptr};

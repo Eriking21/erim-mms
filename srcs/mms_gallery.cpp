@@ -8,7 +8,7 @@
 namespace erim::mms
 {
     using namespace erim::ber;
-    using namespace erim::gallery;
+    using namespace erim::snapshot;
     using namespace erim::tickets;
 
     namespace
@@ -135,9 +135,9 @@ namespace erim::mms
 
         inline bool mms_write_snap_u(const Snap* snap, Unified_t u) noexcept {
             if (!snap) return false;
-            auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+            auto* dev = erim::snapshot::find_device(erim::snapshot::snap_owner_id(snap));
             if (!dev || !dev->has_owner_key) return false;
-            return erim::gallery::submit_write(dev->owner_key, snap, u);
+            return erim::snapshot::submit_write(dev->owner_key, snap, u);
         }
 
         // Zero-alloc scalar BER encoder directly onto a reused flat buffer!
@@ -541,26 +541,26 @@ namespace erim::mms
 
     void publish_string_snap(Snap* snap, Snap::Pipe /*pipe*/, std::string_view text) noexcept {
         if (!snap) return;
-        auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+        auto* dev = erim::snapshot::find_device(erim::snapshot::snap_owner_id(snap));
         if (!dev || !dev->has_owner_key) return;
         if (text.empty()) {
-            erim::gallery::submit_write(dev->owner_key, snap, erim::tickets::TrivialVarlen<const char>{});
+            erim::snapshot::submit_write(dev->owner_key, snap, erim::tickets::TrivialVarlen<const char>{});
             return;
         }
         erim::tickets::TrivialVarlen<const char> vec(text.data(), text.size());
-        erim::gallery::submit_write(dev->owner_key, snap, vec);
+        erim::snapshot::submit_write(dev->owner_key, snap, vec);
     }
 
     void publish_bytes_snap(Snap* snap, Snap::Pipe /*pipe*/, const uint8_t* data, size_t len) noexcept {
         if (!snap) return;
-        auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+        auto* dev = erim::snapshot::find_device(erim::snapshot::snap_owner_id(snap));
         if (!dev || !dev->has_owner_key) return;
         if (!data || len == 0) {
-            erim::gallery::submit_write(dev->owner_key, snap, erim::tickets::TrivialVarlen<const uint8_t>{});
+            erim::snapshot::submit_write(dev->owner_key, snap, erim::tickets::TrivialVarlen<const uint8_t>{});
             return;
         }
         erim::tickets::TrivialVarlen<const uint8_t> vec(data, len);
-        erim::gallery::submit_write(dev->owner_key, snap, vec);
+        erim::snapshot::submit_write(dev->owner_key, snap, vec);
     }
 
     std::string read_string_snap(const Snap* snap, Snap::Pipe pipe) {
@@ -763,7 +763,7 @@ namespace erim::mms
         m_alive.store(true, std::memory_order_release);
         m_connecting.store(false, std::memory_order_release);
         if (connected && has_owner_key) {
-            erim::gallery::submit_write(owner_key, connected, true);
+            erim::snapshot::submit_write(owner_key, connected, true);
         }
 
         m_reader_thread = std::thread(&MmsClientDevice::reader_loop, this);
@@ -810,7 +810,7 @@ namespace erim::mms
         m_queued_reads.clear();
         m_queued_writes.clear();
         if (connected && has_owner_key) {
-            erim::gallery::submit_write(owner_key, connected, false);
+            erim::snapshot::submit_write(owner_key, connected, false);
         }
     }
 
@@ -1438,11 +1438,11 @@ namespace erim::mms
         }
         if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
-        const uint32_t dev_idx = erim::gallery::device_index(this);
+        const uint32_t dev_idx = erim::snapshot::device_index(this);
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire) || !m_conn) {
             if (result) {
                 result->error = (dev_idx == UINT32_MAX)
-                    ? "MmsClientDevice nao registado em erim::gallery::devices"
+                    ? "MmsClientDevice nao registado em erim::snapshot::devices"
                     : "Cliente MMS nao conectado";
                 result->state.store(2u, std::memory_order_release);
             }
@@ -1464,11 +1464,11 @@ namespace erim::mms
         auto make_param = [&]() noexcept -> Ticket {
             return Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 0, .value = st_arg };
         };
-        auto make_call = [&](PoolNumber p, erim::gallery::DeviceFn1 fn) noexcept -> Ticket {
+        auto make_call = [&](PoolNumber p, erim::snapshot::DeviceFn1 fn) noexcept -> Ticket {
             return Ticket{
                 .head  = Ticket::Head::make(ServiceId::Device, DeviceTask::Call1, p),
                 .idx   = dev_idx,
-                .value = erim::gallery::device_fn_to_unified(fn)
+                .value = erim::snapshot::device_fn_to_unified(fn)
             };
         };
 
@@ -1576,11 +1576,11 @@ namespace erim::mms
         }
         if (progress_snap) mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
-        const uint32_t dev_idx = erim::gallery::device_index(this);
+        const uint32_t dev_idx = erim::snapshot::device_index(this);
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire) || !m_conn) {
             if (result) {
                 result->error = (dev_idx == UINT32_MAX)
-                    ? "MmsClientDevice nao registado em erim::gallery::devices"
+                    ? "MmsClientDevice nao registado em erim::snapshot::devices"
                     : "Cliente MMS nao conectado";
                 result->state.store(2u, std::memory_order_release);
             }
@@ -1615,11 +1615,11 @@ namespace erim::mms
         auto make_param = [&]() noexcept -> Ticket {
             return Ticket{ .head = Ticket::Head::make(ServiceId::Noop, 0, ROUTINE_MANAGERS), .idx = 0, .value = st_arg };
         };
-        auto make_call = [&](PoolNumber p, erim::gallery::DeviceFn1 fn) noexcept -> Ticket {
+        auto make_call = [&](PoolNumber p, erim::snapshot::DeviceFn1 fn) noexcept -> Ticket {
             return Ticket{
                 .head  = Ticket::Head::make(ServiceId::Device, DeviceTask::Call1, p),
                 .idx   = dev_idx,
-                .value = erim::gallery::device_fn_to_unified(fn)
+                .value = erim::snapshot::device_fn_to_unified(fn)
             };
         };
 
@@ -1811,7 +1811,7 @@ namespace erim::mms
         m_alive.store(false, std::memory_order_seq_cst);
         fail_all_service_calls();
         if (connected && has_owner_key) {
-            erim::gallery::submit_write(owner_key, connected, false);
+            erim::snapshot::submit_write(owner_key, connected, false);
         }
     }
 
@@ -1875,7 +1875,7 @@ namespace erim::mms
                 case VarType::Float64: init = Unified_t::from_f64(leaf.value.f_val); break;
                 default: break;
             }
-            Snap* s = erim::gallery::resolve_or_create(
+            Snap* s = erim::snapshot::resolve_or_create(
                 next_snap_uid++,
                 device_uid,
                 var_type_to_type_code(leaf.type),
@@ -1903,7 +1903,7 @@ namespace erim::mms
             return;
         }
         if (connected && has_owner_key) {
-            erim::gallery::submit_write(owner_key, connected, true);
+            erim::snapshot::submit_write(owner_key, connected, true);
         }
         m_accept_thread = std::thread(&MmsServerDevice::accept_loop, this);
     }
@@ -1926,7 +1926,7 @@ namespace erim::mms
         }
         m_sessions_actor.exec([&]() { m_sessions.clear(); });
         if (connected && has_owner_key) {
-            erim::gallery::submit_write(owner_key, connected, false);
+            erim::snapshot::submit_write(owner_key, connected, false);
         }
     }
 

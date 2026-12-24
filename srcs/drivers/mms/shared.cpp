@@ -1,5 +1,5 @@
 // Driver Plugin VirtualDevice: drivers/mms.dll (erim-mms)
-// Independente de qualquer host - depende apenas do contrato erim_gallery/device_plugin.hpp.
+// Independente de qualquer host - depende apenas do contrato erim_snapshot/device_plugin.hpp.
 // Implementa `config_device` (Server) e `master_device` (Client) sobre a pilha
 // ISO 9506 MMS Class A de `erim-mms` (TCP -> TPKT -> COTP -> OSI -> BER PDU):
 //   - conn_params: "<config_host:port>,<master_host:port>"
@@ -46,18 +46,18 @@
 
 namespace
 {
-    using erim::gallery::SelfEntry;
-    using erim::gallery::Snap;
-    using erim::gallery::SubEntry;
-    using erim::gallery::TypeCode;
-    using erim::gallery::Unified_t;
-    using erim::gallery::VirtualDevice;
+    using erim::snapshot::SelfEntry;
+    using erim::snapshot::Snap;
+    using erim::snapshot::SubEntry;
+    using erim::snapshot::TypeCode;
+    using erim::snapshot::Unified_t;
+    using erim::snapshot::VirtualDevice;
     using erim::mms::InitiateParams;
     using erim::mms::MmsConnection;
-    using erim::gallery::DeviceCreateParams;
-    using erim::gallery::DevicePluginDescriptor;
-    using erim::gallery::DevicePresetDesc;
-    using erim::gallery::DeviceRole;
+    using erim::snapshot::DeviceCreateParams;
+    using erim::snapshot::DevicePluginDescriptor;
+    using erim::snapshot::DevicePresetDesc;
+    using erim::snapshot::DeviceRole;
 
     constexpr std::string_view kRemoteCloseAppPath = "sys.device0.connected";
     constexpr std::string_view kRemoteCloseCfgPath = "sys.config.connected";
@@ -194,7 +194,7 @@ namespace
         Snap::Pipe /*pipe*/
     ) {
         if (!snap) return false;
-        auto* dev = erim::gallery::find_device(erim::gallery::snap_owner_id(snap));
+        auto* dev = erim::snapshot::find_device(erim::snapshot::snap_owner_id(snap));
         if (!dev || !dev->has_owner_key) return false;
         const TypeCode tc = snap->type;
         if (tc == TypeCode::VAR_BOOL()) {
@@ -202,19 +202,19 @@ namespace
             if (!erim::ber::decode_bool(dn.value, b)) {
                 b = (!dn.value.empty() && dn.value[0] != 0);
             }
-            return erim::gallery::submit_write(dev->owner_key, snap, b);
+            return erim::snapshot::submit_write(dev->owner_key, snap, b);
         }
         if (tc == TypeCode::VAR_U64() || tc == TypeCode::VAR_U32()
             || tc == TypeCode::VAR_U16() || tc == TypeCode::VAR_U8()) {
             uint64_t u = 0;
             if (!erim::ber::decode_uint64(dn.value, u)) return false;
-            return erim::gallery::submit_write(dev->owner_key, snap, u);
+            return erim::snapshot::submit_write(dev->owner_key, snap, u);
         }
         if (tc == TypeCode::VAR_I64() || tc == TypeCode::VAR_I32()
             || tc == TypeCode::VAR_I16() || tc == TypeCode::VAR_I8()) {
             int64_t i = 0;
             if (!erim::ber::decode_int64(dn.value, i)) return false;
-            return erim::gallery::submit_write(dev->owner_key, snap, i);
+            return erim::snapshot::submit_write(dev->owner_key, snap, i);
         }
         if (tc.is_vec()) {
             std::string s = erim::ber::decode_string(dn.value);
@@ -223,7 +223,7 @@ namespace
                 vec = erim::tickets::TrivialVarlen<const char>(s.data(), s.size());
                 if (!vec.ptr) return false;
             }
-            return erim::gallery::submit_write(dev->owner_key, snap, vec);
+            return erim::snapshot::submit_write(dev->owner_key, snap, vec);
         }
         return false;
     }
@@ -398,7 +398,7 @@ namespace
 
             m_running.store(true, std::memory_order_release);
             if (connected && has_owner_key) {
-                erim::gallery::submit_write(owner_key, connected, true);
+                erim::snapshot::submit_write(owner_key, connected, true);
             }
             m_accept_thread = std::thread([this]() { accept_loop(); });
         }
@@ -417,7 +417,7 @@ namespace
                 }
             }
             if (connected && has_owner_key) {
-                erim::gallery::submit_write(owner_key, connected, false);
+                erim::snapshot::submit_write(owner_key, connected, false);
             }
         }
 
@@ -615,7 +615,7 @@ namespace
                     if (m_app_connected) {
                         bool v = (!dn.value.empty() && dn.value[0] != 0);
                         if (!v) {
-                            if (auto* app_dev = erim::gallery::find_device(0u)) {
+                            if (auto* app_dev = erim::snapshot::find_device(0u)) {
                                 app_dev->request_connect(false);
                             }
                         }
@@ -779,7 +779,7 @@ namespace
             m_need_initial_snapshot = true;
 
             if (connected && has_owner_key) {
-                erim::gallery::submit_write(owner_key, connected, true);
+                erim::snapshot::submit_write(owner_key, connected, true);
             }
 
             m_reader_thread = std::thread([this]() { reader_loop(); });
@@ -987,7 +987,7 @@ namespace
             m_in_flight.store(0, std::memory_order_release);
 
             if (connected && has_owner_key) {
-                erim::gallery::submit_write(owner_key, connected, false);
+                erim::snapshot::submit_write(owner_key, connected, false);
             }
         }
 
@@ -1049,7 +1049,7 @@ namespace
             // estado real `connected` (nao e apenas uma variavel!)
             m_alive.store(false, std::memory_order_release);
             if (connected && has_owner_key) {
-                erim::gallery::submit_write(owner_key, connected, false);
+                erim::snapshot::submit_write(owner_key, connected, false);
             }
         }
     };
@@ -1131,7 +1131,7 @@ namespace
     }
 
     const DevicePluginDescriptor kMmsDescriptor{
-        .abi_version           = erim::gallery::kDevicePluginAbiVersion,
+        .abi_version           = erim::snapshot::kDevicePluginAbiVersion,
         .driver_name           = "mms",
         .description           = "ISO 9506 MMS VirtualDevice (config_device Server / master_device Client)",
         .create_device         = &create_mms_device,

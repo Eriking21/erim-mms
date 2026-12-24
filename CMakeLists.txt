@@ -97,7 +97,7 @@ foreach(tgt erim-mms-cli erim-mms-gui)
 endforeach()
 
 # ==============================================================================
-# 3. DRIVER PLUGIN: drivers/mms.dll (contrato erim_gallery/device_plugin.hpp)
+# 3. DRIVER PLUGIN: drivers/mms.dll (contrato erim_snapshot/device_plugin.hpp)
 # ==============================================================================
 include("${deps_dir}/erim_cmake_configs/build_targets.cmake")
 erim_set_build_targets("srcs/drivers")

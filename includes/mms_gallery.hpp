@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ber.hpp"
-#include "gallery.hxx"
+#include "snapshot.hxx"
 #include "lockfree_primitives.hpp"
 #include "mms_client.hpp"
 #include "mms_pdu.hpp"
@@ -24,49 +24,49 @@
 
 namespace erim::mms
 {
-    // ── Conversão bijectiva 1-para-1 MMS VarType <-> erim_gallery::TypeCode ──
+    // ── Conversão bijectiva 1-para-1 MMS VarType <-> erim_snapshot::TypeCode ──
     // Cada Snap de 32 B carrega o seu TypeCode de 8 bytes inline (ex: VARboo01,
     // VECbit01, VECoct08, VECvis08, VECutc08, VECarr64, VECstr64), preservando
     // todas as tags ASN.1 BER sem type_uid nem saltos ao Header.
-    erim::gallery::TypeCode var_type_to_type_code(VarType t) noexcept;
-    VarType                 type_code_to_var_type(erim::gallery::TypeCode tc) noexcept;
+    erim::snapshot::TypeCode var_type_to_type_code(VarType t) noexcept;
+    VarType                 type_code_to_var_type(erim::snapshot::TypeCode tc) noexcept;
 
     // ── Codec directo BER <-> Unified_t / Snap (zero nlohmann::json) ──────────
     void encode_unified_to_ber(
         VarType                  vt,
-        erim::gallery::Unified_t val,
+        erim::snapshot::Unified_t val,
         std::vector<uint8_t>&    ber_out
     );
 
     void encode_snap_to_ber(
-        const erim::gallery::Snap* snap,
+        const erim::snapshot::Snap* snap,
         std::vector<uint8_t>&      ber_out,
-        erim::gallery::Snap::Pipe  pipe = erim::gallery::Snap::Output
+        erim::snapshot::Snap::Pipe  pipe = erim::snapshot::Snap::Output
     );
 
     bool decode_ber_to_snap(
         const erim::ber::BerNode& dn,
-        erim::gallery::Snap*      snap,
-        erim::gallery::Snap::Pipe target_pipe = erim::gallery::Snap::Output
+        erim::snapshot::Snap*      snap,
+        erim::snapshot::Snap::Pipe target_pipe = erim::snapshot::Snap::Output
     );
 
     // Helpers de conveniência para Snaps 'VEC' (TicketHead)
     void publish_string_snap(
-        erim::gallery::Snap*      snap,
-        erim::gallery::Snap::Pipe pipe,
+        erim::snapshot::Snap*      snap,
+        erim::snapshot::Snap::Pipe pipe,
         std::string_view          text
     ) noexcept;
 
     void publish_bytes_snap(
-        erim::gallery::Snap*      snap,
-        erim::gallery::Snap::Pipe pipe,
+        erim::snapshot::Snap*      snap,
+        erim::snapshot::Snap::Pipe pipe,
         const uint8_t*            data,
         size_t                    len
     ) noexcept;
 
     std::string read_string_snap(
-        const erim::gallery::Snap* snap,
-        erim::gallery::Snap::Pipe  pipe = erim::gallery::Snap::Output
+        const erim::snapshot::Snap* snap,
+        erim::snapshot::Snap::Pipe  pipe = erim::snapshot::Snap::Output
     );
 
     // ── MmsClientDevice : VirtualDevice ───────────────────────────────────────
@@ -86,7 +86,7 @@ namespace erim::mms
         bool        auto_pull{true}; // false se usar apenas InformationReport
     };
 
-    class MmsClientDevice final : public erim::gallery::VirtualDevice {
+    class MmsClientDevice final : public erim::snapshot::VirtualDevice {
        public:
         explicit MmsClientDevice(MmsClientConfig cfg);
         ~MmsClientDevice() noexcept;
@@ -95,7 +95,7 @@ namespace erim::mms
         MmsClientDevice& operator=(const MmsClientDevice&) = delete;
 
         // Associa uma variável VMD local_name <-> Snap* (regista em self_vars e mapa de reports)
-        bool bind_var(erim::gallery::Snap* snap, std::string_view local_name) noexcept;
+        bool bind_var(erim::snapshot::Snap* snap, std::string_view local_name) noexcept;
 
         // Métricas e controlo do ciclo
         uint64_t completed_reads() const noexcept { return m_completed_reads.load(std::memory_order_acquire); }
@@ -107,9 +107,9 @@ namespace erim::mms
         // ── Os 6 hooks dedicados à Gallery (0 vtables!)
         void connect();
         void disconnect();
-        void pull(erim::gallery::SelfEntry* entry);
-        void push(erim::gallery::SelfEntry* entry, erim::gallery::Unified_t in);
-        void push(erim::gallery::SubEntry*  sub,   erim::gallery::Unified_t out);
+        void pull(erim::snapshot::SelfEntry* entry);
+        void push(erim::snapshot::SelfEntry* entry, erim::snapshot::Unified_t in);
+        void push(erim::snapshot::SubEntry*  sub,   erim::snapshot::Unified_t out);
         void sync();
 
         // ── Métodos próprios de protocolo MMS (sobre a mesma associação TCP/TLS)
@@ -131,14 +131,14 @@ namespace erim::mms
             const std::string&   local_path,
             uint64_t&            bytes_out,
             std::string&         err_out,
-            erim::gallery::Snap* progress_snap = nullptr
+            erim::snapshot::Snap* progress_snap = nullptr
         );
         bool upload_file(
             const std::string&   local_path,
             std::string_view     remote_name,
             uint64_t&            bytes_out,
             std::string&         err_out,
-            erim::gallery::Snap* progress_snap = nullptr
+            erim::snapshot::Snap* progress_snap = nullptr
         );
         bool delete_file(std::string_view remote_name, std::string& err_out, int timeout_ms = 10000);
 
@@ -149,7 +149,7 @@ namespace erim::mms
             std::string_view      remote_name,
             const std::string&    local_path,
             FileTransferResult*   result        = nullptr,
-            erim::gallery::Snap*  progress_snap = nullptr,
+            erim::snapshot::Snap*  progress_snap = nullptr,
             erim::tickets::Ticket on_complete   = {}
         ) noexcept;
 
@@ -157,7 +157,7 @@ namespace erim::mms
             const std::string&    local_path,
             std::string_view      remote_name,
             FileTransferResult*   result        = nullptr,
-            erim::gallery::Snap*  progress_snap = nullptr,
+            erim::snapshot::Snap*  progress_snap = nullptr,
             erim::tickets::Ticket on_complete   = {}
         ) noexcept;
 
@@ -171,8 +171,8 @@ namespace erim::mms
 
         struct PendingReq {
             PendingKind                              kind{PendingKind::ReadBatch};
-            std::vector<erim::gallery::Snap*>        snaps;
-            const std::vector<erim::gallery::Snap*>* cached_snaps{nullptr};
+            std::vector<erim::snapshot::Snap*>        snaps;
+            const std::vector<erim::snapshot::Snap*>* cached_snaps{nullptr};
             size_t                                   write_count{0};
             erim::tickets::Ticket                    continuation{};
             erim::ber::BerNode*                      resp_target{nullptr};
@@ -181,7 +181,7 @@ namespace erim::mms
 
         struct CachedReadBatch {
             std::vector<uint8_t>              service_tlv; // [A4 <len> ReadRequest body]
-            std::vector<erim::gallery::Snap*> snaps;
+            std::vector<erim::snapshot::Snap*> snaps;
         };
 
         MmsClientConfig m_cfg;
@@ -193,8 +193,8 @@ namespace erim::mms
         std::thread                    m_reader_thread;
 
         // Filas acumuladas durante poll() e drenadas em batch no sync()
-        std::vector<erim::gallery::SelfEntry*>                                      m_queued_reads;
-        std::vector<std::pair<erim::gallery::SelfEntry*, erim::gallery::Unified_t>> m_queued_writes;
+        std::vector<erim::snapshot::SelfEntry*>                                      m_queued_reads;
+        std::vector<std::pair<erim::snapshot::SelfEntry*, erim::snapshot::Unified_t>> m_queued_writes;
 
         // Cache pré-codificada de ReadRequest (0 alocações por poll no caminho quente!)
         bool                         m_read_cache_dirty{true};
@@ -221,8 +221,8 @@ namespace erim::mms
         };
 
         std::array<PendingSlot, kPendingCap>                                 m_pending_slots;
-        erim::lf::MpscQueue<std::pair<std::string, erim::gallery::Snap*>>    m_bind_queue;
-        std::unordered_map<std::string, erim::gallery::Snap*>                m_name_to_snap; // Single-owner: reader_loop()
+        erim::lf::MpscQueue<std::pair<std::string, erim::snapshot::Snap*>>    m_bind_queue;
+        std::unordered_map<std::string, erim::snapshot::Snap*>                m_name_to_snap; // Single-owner: reader_loop()
 
         std::atomic<uint64_t> m_completed_reads{0};
         std::atomic<uint64_t> m_completed_writes{0};
@@ -254,14 +254,14 @@ namespace erim::mms
         void reader_loop();
 
         struct AsyncFileTransfer;
-        static bool dl_open_send(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
-        static bool dl_open_done(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
-        static bool dl_read_send(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
-        static bool dl_read_write(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
-        static bool dl_close_send(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
-        static bool ul_read_chunk(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
-        static bool ul_send_chunk(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
-        static bool ul_chunk_ack(erim::gallery::VirtualDevice* dev, erim::gallery::Unified_t arg) noexcept;
+        static bool dl_open_send(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static bool dl_open_done(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static bool dl_read_send(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static bool dl_read_write(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static bool dl_close_send(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static bool ul_read_chunk(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static bool ul_send_chunk(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static bool ul_chunk_ack(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
     };
 
     // ── MmsServerDevice : VirtualDevice ───────────────────────────────────────
@@ -280,7 +280,7 @@ namespace erim::mms
         std::string revision{"2.0.0"};
     };
 
-    class MmsServerDevice final : public erim::gallery::VirtualDevice {
+    class MmsServerDevice final : public erim::snapshot::VirtualDevice {
        public:
         explicit MmsServerDevice(MmsServerConfig cfg);
         ~MmsServerDevice() noexcept;
@@ -288,7 +288,7 @@ namespace erim::mms
         MmsServerDevice(const MmsServerDevice&)            = delete;
         MmsServerDevice& operator=(const MmsServerDevice&) = delete;
 
-        bool   expose_snap(std::string_view mms_path, erim::gallery::Snap* snap, uint32_t default_buf_tm_ms = 50) noexcept;
+        bool   expose_snap(std::string_view mms_path, erim::snapshot::Snap* snap, uint32_t default_buf_tm_ms = 50) noexcept;
         size_t expose_from_vmd(VmdStore& vmd, uint32_t& next_snap_uid);
 
         uint16_t bound_port() const noexcept { return m_cfg.port; }
@@ -297,22 +297,22 @@ namespace erim::mms
         // Os 6 hooks dedicados à Gallery (0 vtables!)
         void connect();
         void disconnect();
-        void pull(erim::gallery::SelfEntry* entry);
-        void push(erim::gallery::SelfEntry* entry, erim::gallery::Unified_t in);
-        void push(erim::gallery::SubEntry*  sub,   erim::gallery::Unified_t out);
+        void pull(erim::snapshot::SelfEntry* entry);
+        void push(erim::snapshot::SelfEntry* entry, erim::snapshot::Unified_t in);
+        void push(erim::snapshot::SubEntry*  sub,   erim::snapshot::Unified_t out);
         void sync();
 
        private:
         struct ExposedVar {
             std::string           path;
-            erim::gallery::Snap*  snap{nullptr};
+            erim::snapshot::Snap*  snap{nullptr};
             uint32_t              default_buf_tm_ms{50};
             std::atomic<uint64_t> version{1};
         };
 
         struct SubState {
             std::string          path;
-            erim::gallery::Snap* snap{nullptr};
+            erim::snapshot::Snap* snap{nullptr};
             uint32_t             buf_tm_ms{50};
             uint64_t             last_sent_version{0};
             uint64_t             last_sent_ms{0};
@@ -334,7 +334,7 @@ namespace erim::mms
 
         struct VarRegistry {
             std::unordered_map<std::string, std::shared_ptr<ExposedVar>>                by_path;
-            std::unordered_map<const erim::gallery::Snap*, std::shared_ptr<ExposedVar>> by_snap;
+            std::unordered_map<const erim::snapshot::Snap*, std::shared_ptr<ExposedVar>> by_snap;
         };
 
         struct Session {
@@ -350,7 +350,7 @@ namespace erim::mms
             // Cache por sessão do último ReadRequest VAS + buffers TX reutilizáveis (zero alloc!)
             uint64_t                          cached_vas_epoch{0};
             std::vector<uint8_t>              cached_vas_bytes;
-            std::vector<erim::gallery::Snap*> cached_read_snaps;
+            std::vector<erim::snapshot::Snap*> cached_read_snaps;
             std::vector<uint8_t>              tx_list_buf;
             std::vector<uint8_t>              tx_resp_buf;
             std::vector<uint8_t>              tx_pdu_buf;
@@ -370,7 +370,7 @@ namespace erim::mms
         erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_sessions_actor;
         std::vector<std::shared_ptr<Session>> m_sessions;
 
-        std::vector<const erim::gallery::Snap*> m_dirty_snaps;
+        std::vector<const erim::snapshot::Snap*> m_dirty_snaps;
 
         void accept_loop();
         void session_loop(std::shared_ptr<Session> sess);

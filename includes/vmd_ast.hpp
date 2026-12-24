@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ber.hpp"
-#include "gallery.hxx"
+#include "snapshot.hxx"
 #include "lockfree_primitives.hpp"
 
 #include <atomic>
@@ -152,7 +152,7 @@ namespace erim::mms
         bool                  explicit_node{false};
         uint64_t              version{1};               // Incremented on every value change
         uint64_t              last_change_ms{0};        // Steady-clock ms of last value mutation
-        erim::gallery::Snap*  gallery_snap{nullptr};    // Optional lock-free Snap backing this leaf in Gallery
+        erim::snapshot::Snap*  gallery_snap{nullptr};    // Optional lock-free Snap backing this leaf in Gallery
         MmsValue              value{};
         AstChildren           children{};
 
