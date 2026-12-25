@@ -142,7 +142,7 @@ namespace erim::mms
         );
         bool delete_file(std::string_view remote_name, std::string& err_out, int timeout_ms = 10000);
 
-        // ISO 9506-2 File Transfer cooperativo via Tickets (ServiceId::Device::Call1):
+        // ISO 9506-2 File Transfer cooperativo via Tickets (ServiceId::DeviceCall):
         // Separa rede (COMMUNICATION_MANAGERS) e disco (FILE_MANAGERS) em blocos de 64 KB
         // com hand-off directo do Master Ticket a partir de reader_loop() (0 polling, 0 threads extra).
         bool start_download(
@@ -254,14 +254,14 @@ namespace erim::mms
         void reader_loop();
 
         struct AsyncFileTransfer;
-        static bool dl_open_send(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
-        static bool dl_open_done(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
-        static bool dl_read_send(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
-        static bool dl_read_write(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
-        static bool dl_close_send(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
-        static bool ul_read_chunk(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
-        static bool ul_send_chunk(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
-        static bool ul_chunk_ack(erim::snapshot::VirtualDevice* dev, erim::snapshot::Unified_t arg) noexcept;
+        static erim::tickets::jump<1u> dl_open_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::tickets::jump<1u> dl_open_done(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::tickets::jump<1u> dl_read_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::tickets::jump<1u> dl_read_write(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::tickets::jump<1u> dl_close_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::tickets::jump<1u> ul_read_chunk(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::tickets::jump<1u> ul_send_chunk(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::tickets::jump<1u> ul_chunk_ack(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
     };
 
     // ── MmsServerDevice : VirtualDevice ───────────────────────────────────────

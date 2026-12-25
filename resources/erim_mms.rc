@@ -1,5 +1,5 @@
 #include <winver.h>
-#include "../includes/resource_ids.hpp"
+#include "../gui/includes/resource_ids.hpp"
 
 IDI_ERIM_APP_ICON ICON "app.ico"
 
