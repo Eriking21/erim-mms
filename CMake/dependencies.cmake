@@ -3,8 +3,8 @@
 # ==============================================================================
 
 set(ERIM_PRIMITIVES_DIR "${PROJECT_SOURCE_DIR}/../erim-primitives" CACHE PATH "Path to erim_primitives repository")
-set(ERIM_TICKETS_DIR    "${PROJECT_SOURCE_DIR}/../erim-tickets"    CACHE PATH "Path to erim_tickets repository")
-set(ERIM_SNAPSHOT_DIR    "${PROJECT_SOURCE_DIR}/../erim-snapshot"    CACHE PATH "Path to erim_snapshot repository")
+set(ERIM_TICKETS_DIR    "${PROJECT_SOURCE_DIR}/../erim-pools"    CACHE PATH "Path to erim_tickets repository")
+set(ERIM_SNAPSHOT_DIR    "${PROJECT_SOURCE_DIR}/../erim-snapshots"    CACHE PATH "Path to erim_snapshot repository")
 
 if(NOT TARGET erim::snapshot)
     if(EXISTS "${ERIM_SNAPSHOT_DIR}/CMakeLists.txt")
