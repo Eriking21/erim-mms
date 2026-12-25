@@ -106,8 +106,8 @@ namespace erim::lf
     //   - Fallback inline seguro se a Pool não estiver arrancada.
     // =========================================================================
     template <
-        erim::tickets::PoolNumber TargetPool =
-            erim::tickets::PoolNumber::COMMUNICATION_MANAGERS>
+        erim::pool::PoolNumber TargetPool =
+            erim::pool::PoolNumber::COMMUNICATION_MANAGERS>
     class TicketBucket {
        public:
         TicketBucket() noexcept = default;
@@ -166,7 +166,7 @@ namespace erim::lf
                 return fn();
             }
 
-            auto& pool = erim::tickets::pool(TargetPool);
+            auto& pool = erim::pool::pool(TargetPool);
             if (pool.get_readers() == 0u) [[unlikely]] {
                 pool.start(1u);
             }
@@ -179,7 +179,7 @@ namespace erim::lf
                     current_draining_bucket() = this;
                     struct InlineGuard {
                         const TicketBucket* self;
-                        erim::tickets::Ticket::Pool* target_pool;
+                        erim::pool::Ticket::Pool* target_pool;
                         const void* prev_b;
                         ~InlineGuard() noexcept {
                             current_draining_bucket() = prev_b;
@@ -401,12 +401,12 @@ namespace erim::lf
         }
 
         void dispatch_ticket_locked(
-            erim::tickets::Ticket::Pool& pool
+            erim::pool::Ticket::Pool& pool
         ) const noexcept {
-            using erim::tickets::ServiceId;
-            using erim::tickets::Ticket;
-            using erim::tickets::Unified_t;
-            using erim::tickets::routine_detail::encode_device_call;
+            using erim::pool::ServiceId;
+            using erim::pool::Ticket;
+            using erim::pool::Unified_t;
+            using erim::pool::routine_detail::encode_device_call;
 
             m_inflight.fetch_add(1u, std::memory_order_acq_rel);
             m_drain_routine[0] = Ticket{
@@ -428,7 +428,7 @@ namespace erim::lf
             pool.store(m_drain_routine.master(TargetPool));
         }
 
-        void schedule_ticket(erim::tickets::Ticket::Pool& pool) const noexcept {
+        void schedule_ticket(erim::pool::Ticket::Pool& pool) const noexcept {
             if (m_scheduled.load(std::memory_order_seq_cst) != 0u) return;
             if (m_scheduled.exchange(1u, std::memory_order_acq_rel) != 0u)
                 return;
@@ -436,14 +436,14 @@ namespace erim::lf
         }
 
         void schedule_or_drain_inline() const noexcept {
-            auto& pool = erim::tickets::pool(TargetPool);
+            auto& pool = erim::pool::pool(TargetPool);
             if (pool.get_readers() == 0u) [[unlikely]] {
                 pool.start(1u);
             }
             schedule_ticket(pool);
         }
 
-        static erim::tickets::jump<0u>
+        static erim::pool::jump<0u>
         drain_step(erim::snapshot::VirtualDevice* raw) noexcept {
             const auto* self = (const TicketBucket*)raw;
             self->drain_loop();
@@ -451,7 +451,7 @@ namespace erim::lf
                 == 1u) {
                 self->m_inflight.notify_all();
             }
-            return erim::tickets::jump<0u>::Success;
+            return erim::pool::jump<0u>::Success;
         }
 
         // Leitura (single-thread por device): executa apenas o prefixo não-fragmentado (enquanto existir next)
@@ -495,7 +495,7 @@ namespace erim::lf
         }
 
         mutable OpNode m_stub{};
-        mutable erim::tickets::Ticket::Routine<3, 1, 0> m_drain_routine{};
+        mutable erim::pool::Ticket::Routine<3, 1, 0> m_drain_routine{};
         alignas(64) mutable std::atomic<OpNode*> m_placeholder{&m_stub};
         mutable std::atomic<uint64_t> m_linked_seq{0u};
         mutable std::atomic<uint32_t> m_scheduled{0u};

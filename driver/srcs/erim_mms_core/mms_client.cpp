@@ -54,27 +54,27 @@ namespace erim::mms
         m_connected.store(true, std::memory_order_release);
         m_reader_done.store(0u, std::memory_order_release);
         erim::snapshot::register_device_service();
-        erim::tickets::pool(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
-        m_reader_routine[0]           = erim::tickets::Ticket{};
+        erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
+        m_reader_routine[0]           = erim::pool::Ticket{};
         m_reader_routine[0].value.ptr = (void*)this;
-        m_reader_routine[1]           = erim::tickets::Ticket{
-            .head  = erim::tickets::Ticket::Head::make(
-                erim::tickets::ServiceId::DeviceCall, 0u,
-                erim::tickets::PoolNumber::COMMUNICATION_MANAGERS
+        m_reader_routine[1]           = erim::pool::Ticket{
+            .head  = erim::pool::Ticket::Head::make(
+                erim::pool::ServiceId::DeviceCall, 0u,
+                erim::pool::PoolNumber::COMMUNICATION_MANAGERS
             ),
             .idx   = 1u,
             .value = {.ptr = (void*)&MmsClient::reader_thunk}
         };
-        m_reader_routine[2] = erim::tickets::Ticket{};
-        m_reader_routine.store(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS);
+        m_reader_routine[2] = erim::pool::Ticket{};
+        m_reader_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
         return true;
     }
 
-    erim::tickets::jump<0> MmsClient::reader_thunk(void* ctx) noexcept {
+    erim::pool::jump<0> MmsClient::reader_thunk(void* ctx) noexcept {
         auto* self = (MmsClient*)ctx;
         self->reader_loop();
         self->m_reader_done.store(1u, std::memory_order_release);
-        return erim::tickets::jump<0>::Success;
+        return erim::pool::jump<0>::Success;
     }
 
     void MmsClient::sweep_pending_timeouts(uint64_t now_ms) {

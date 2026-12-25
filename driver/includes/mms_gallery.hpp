@@ -149,7 +149,7 @@ namespace erim::mms
             const std::string&    local_path,
             FileTransferResult*   result        = nullptr,
             erim::snapshot::Snap*  progress_snap = nullptr,
-            erim::tickets::Ticket on_complete   = {}
+            erim::pool::Ticket on_complete   = {}
         ) noexcept;
 
         bool start_upload(
@@ -157,7 +157,7 @@ namespace erim::mms
             std::string_view      remote_name,
             FileTransferResult*   result        = nullptr,
             erim::snapshot::Snap*  progress_snap = nullptr,
-            erim::tickets::Ticket on_complete   = {}
+            erim::pool::Ticket on_complete   = {}
         ) noexcept;
 
        private:
@@ -173,7 +173,7 @@ namespace erim::mms
             std::vector<erim::snapshot::Snap*>        snaps;
             const std::vector<erim::snapshot::Snap*>* cached_snaps{nullptr};
             size_t                                   write_count{0};
-            erim::tickets::Ticket                    continuation{};
+            erim::pool::Ticket                    continuation{};
             erim::ber::BerNode*                      resp_target{nullptr};
             bool*                                    resp_ok_target{nullptr};
         };
@@ -189,9 +189,9 @@ namespace erim::mms
         std::atomic<bool>              m_connecting{false};
         std::atomic<bool>              m_alive{false};
         std::atomic<uint32_t>          m_next_invoke{1};
-        erim::tickets::Ticket::Routine<3, 1, 0> m_reader_routine{};
+        erim::pool::Ticket::Routine<3, 1, 0> m_reader_routine{};
         std::atomic<uint32_t>                   m_reader_done{1u};
-        static erim::tickets::jump<0>           reader_thunk(void* ctx) noexcept;
+        static erim::pool::jump<0>           reader_thunk(void* ctx) noexcept;
 
         // Filas acumuladas durante poll() e drenadas em batch no sync()
         std::vector<erim::snapshot::SelfEntry*>                                      m_queued_reads;
@@ -248,21 +248,21 @@ namespace erim::mms
         bool send_service_ticket(
             uint32_t                    invoke_id,
             const std::vector<uint8_t>& req_pdu,
-            erim::tickets::Ticket       continuation,
+            erim::pool::Ticket       continuation,
             erim::ber::BerNode*         resp_target,
             bool*                       resp_ok_target
         ) noexcept;
         void reader_loop();
 
         struct AsyncFileTransfer;
-        static erim::tickets::jump<1u> dl_open_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
-        static erim::tickets::jump<1u> dl_open_done(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
-        static erim::tickets::jump<1u> dl_read_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
-        static erim::tickets::jump<1u> dl_read_write(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
-        static erim::tickets::jump<1u> dl_close_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
-        static erim::tickets::jump<1u> ul_read_chunk(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
-        static erim::tickets::jump<1u> ul_send_chunk(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
-        static erim::tickets::jump<1u> ul_chunk_ack(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> dl_open_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> dl_open_done(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> dl_read_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> dl_read_write(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> dl_close_send(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> ul_read_chunk(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> ul_send_chunk(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
+        static erim::pool::jump<1u> ul_chunk_ack(erim::snapshot::VirtualDevice* dev, const erim::snapshot::Unified_t (&args)[1]) noexcept;
     };
 
     // ── MmsServerDevice : VirtualDevice ───────────────────────────────────────
@@ -361,16 +361,16 @@ namespace erim::mms
         erim::net::socket_t m_listen_sock{erim::net::kInvalidSocket};
         std::atomic<bool>   m_running{false};
         std::atomic<size_t> m_client_count{0};
-        erim::tickets::Ticket::Routine<3, 1, 0> m_accept_routine{};
+        erim::pool::Ticket::Routine<3, 1, 0> m_accept_routine{};
         std::atomic<uint32_t>                   m_accept_done{1u};
-        static erim::tickets::jump<0>           accept_thunk(void* ctx) noexcept;
+        static erim::pool::jump<0>           accept_thunk(void* ctx) noexcept;
 
-        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_vars_write_actor;
+        erim::lf::TicketBucket<erim::pool::PoolNumber::COMMUNICATION_MANAGERS> m_vars_write_actor;
         std::atomic<const VarRegistry*>           m_vars_snapshot{nullptr}; // 100% wait-free raw ptr (0 refcount bounce!)
         std::vector<std::unique_ptr<VarRegistry>> m_vars_owned;
         std::atomic<uint64_t>                     m_vars_epoch{1};
 
-        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_sessions_actor;
+        erim::lf::TicketBucket<erim::pool::PoolNumber::COMMUNICATION_MANAGERS> m_sessions_actor;
         std::vector<std::shared_ptr<Session>> m_sessions;
 
         std::vector<const erim::snapshot::Snap*> m_dirty_snaps;

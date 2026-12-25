@@ -1105,7 +1105,7 @@ namespace
 } // namespace
 
 int main(int argc, char** argv) {
-    erim::tickets::RuntimeGuard tickets_guard(1u);
+    erim::pool::RuntimeGuard tickets_guard(1u);
     erim::cli::CliOptions opts;
     std::string           err;
     if (!erim::cli::parse_args(argc, argv, opts, err)) {

@@ -84,8 +84,8 @@ namespace erim::mms
                            ? erim::reg::make_ipc_id("client", cfg.dir)
                            : cfg.ipc_id;
 
-        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> pool_actor;
-        erim::lf::TicketBucket<erim::tickets::PoolNumber::FILE_MANAGERS>          log_file_actor;
+        erim::lf::TicketBucket<erim::pool::PoolNumber::COMMUNICATION_MANAGERS> pool_actor;
+        erim::lf::TicketBucket<erim::pool::PoolNumber::FILE_MANAGERS>          log_file_actor;
         std::map<uint32_t, ManagedConn>    pool;
         uint32_t                           next_id = 1;
         std::atomic<uint64_t>              report_count{0};

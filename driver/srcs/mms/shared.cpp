@@ -217,9 +217,9 @@ namespace
         }
         if (tc.is_vec()) {
             std::string s = erim::ber::decode_string(dn.value);
-            erim::tickets::TrivialVarlen<const char> vec{};
+            erim::pool::TrivialVarlen<const char> vec{};
             if (!s.empty()) {
-                vec = erim::tickets::TrivialVarlen<const char>(s.data(), s.size());
+                vec = erim::pool::TrivialVarlen<const char>(s.data(), s.size());
                 if (!vec.ptr) return false;
             }
             return erim::snapshot::submit_write(dev->owner_key, snap, vec);
@@ -401,19 +401,19 @@ namespace
             }
             m_accept_done.store(0u, std::memory_order_release);
             erim::snapshot::register_device_service();
-            erim::tickets::pool(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
-            m_accept_routine[0]           = erim::tickets::Ticket{};
+            erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
+            m_accept_routine[0]           = erim::pool::Ticket{};
             m_accept_routine[0].value.ptr = (void*)this;
-            m_accept_routine[1]           = erim::tickets::Ticket{
-                .head  = erim::tickets::Ticket::Head::make(
-                    erim::tickets::ServiceId::DeviceCall, 0u,
-                    erim::tickets::PoolNumber::COMMUNICATION_MANAGERS
+            m_accept_routine[1]           = erim::pool::Ticket{
+                .head  = erim::pool::Ticket::Head::make(
+                    erim::pool::ServiceId::DeviceCall, 0u,
+                    erim::pool::PoolNumber::COMMUNICATION_MANAGERS
                 ),
                 .idx   = 1u,
                 .value = {.ptr = (void*)&MmsConfigServerDevice::accept_thunk}
             };
-            m_accept_routine[2] = erim::tickets::Ticket{};
-            m_accept_routine.store(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS);
+            m_accept_routine[2] = erim::pool::Ticket{};
+            m_accept_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
         }
 
         void disconnect() {
@@ -458,16 +458,16 @@ namespace
         Snap*                          m_app_connected{nullptr};
         erim::net::socket_t            m_listen_fd{erim::net::kInvalidSocket};
         std::atomic<bool>              m_running{false};
-        static erim::tickets::jump<0> accept_thunk(void* ctx) noexcept {
+        static erim::pool::jump<0> accept_thunk(void* ctx) noexcept {
             auto* self = (MmsConfigServerDevice*)ctx;
             self->accept_loop();
             self->m_accept_done.store(1u, std::memory_order_release);
-            return erim::tickets::jump<0>::Success;
+            return erim::pool::jump<0>::Success;
         }
 
-        erim::tickets::Ticket::Routine<3, 1, 0> m_accept_routine{};
+        erim::pool::Ticket::Routine<3, 1, 0> m_accept_routine{};
         std::atomic<uint32_t>                   m_accept_done{1u};
-        erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_sess_actor;
+        erim::lf::TicketBucket<erim::pool::PoolNumber::COMMUNICATION_MANAGERS> m_sess_actor;
         std::shared_ptr<MmsConnection> m_active_conn;
 
         bool is_peer_authorized(
@@ -803,19 +803,19 @@ namespace
 
             m_reader_done.store(0u, std::memory_order_release);
             erim::snapshot::register_device_service();
-            erim::tickets::pool(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
-            m_reader_routine[0]           = erim::tickets::Ticket{};
+            erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS).add_threads(1u);
+            m_reader_routine[0]           = erim::pool::Ticket{};
             m_reader_routine[0].value.ptr = (void*)this;
-            m_reader_routine[1]           = erim::tickets::Ticket{
-                .head  = erim::tickets::Ticket::Head::make(
-                    erim::tickets::ServiceId::DeviceCall, 0u,
-                    erim::tickets::PoolNumber::COMMUNICATION_MANAGERS
+            m_reader_routine[1]           = erim::pool::Ticket{
+                .head  = erim::pool::Ticket::Head::make(
+                    erim::pool::ServiceId::DeviceCall, 0u,
+                    erim::pool::PoolNumber::COMMUNICATION_MANAGERS
                 ),
                 .idx   = 1u,
                 .value = {.ptr = (void*)&MmsMasterClientDevice::reader_thunk}
             };
-            m_reader_routine[2] = erim::tickets::Ticket{};
-            m_reader_routine.store(erim::tickets::PoolNumber::COMMUNICATION_MANAGERS);
+            m_reader_routine[2] = erim::pool::Ticket{};
+            m_reader_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
         }
 
         // Pedido cooperativo vs ordem:
@@ -942,14 +942,14 @@ namespace
         std::atomic<bool>                    m_close_requested{false};
         std::atomic<uint32_t>                m_next_invoke{1};
         std::atomic<uint32_t>                m_in_flight{0};
-        static erim::tickets::jump<0> reader_thunk(void* ctx) noexcept {
+        static erim::pool::jump<0> reader_thunk(void* ctx) noexcept {
             auto* self = (MmsMasterClientDevice*)ctx;
             self->reader_loop();
             self->m_reader_done.store(1u, std::memory_order_release);
-            return erim::tickets::jump<0>::Success;
+            return erim::pool::jump<0>::Success;
         }
 
-        erim::tickets::Ticket::Routine<3, 1, 0> m_reader_routine{};
+        erim::pool::Ticket::Routine<3, 1, 0> m_reader_routine{};
         std::atomic<uint32_t>                   m_reader_done{1u};
         bool                                 m_need_initial_snapshot{false};
         bool                                 m_has_last_attempt{false};
