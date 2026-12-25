@@ -117,7 +117,7 @@ namespace erim::lf
             while (m_inflight.load(std::memory_order_acquire) != 0u) {
                 const uint32_t cur = m_inflight.load(std::memory_order_acquire);
                 if (cur == 0u) break;
-                m_inflight.wait(cur, std::memory_order_relaxed);
+                /* non-blocking spin */
             }
             OpNode* cur = m_first;
             while (cur) {
@@ -257,9 +257,9 @@ namespace erim::lf
             m_waiters.fetch_add(1u, std::memory_order_acq_rel);
             std::atomic_thread_fence(std::memory_order_seq_cst);
             while (!done.load(std::memory_order_acquire)) {
-                const uint32_t seq = m_wake_seq.load(std::memory_order_acquire);
+                (void)m_wake_seq.load(std::memory_order_acquire);
                 if (done.load(std::memory_order_acquire)) break;
-                m_wake_seq.wait(seq, std::memory_order_relaxed);
+                /* non-blocking spin */
             }
             m_waiters.fetch_sub(1u, std::memory_order_relaxed);
 

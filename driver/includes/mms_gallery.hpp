@@ -18,7 +18,6 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -190,7 +189,9 @@ namespace erim::mms
         std::atomic<bool>              m_connecting{false};
         std::atomic<bool>              m_alive{false};
         std::atomic<uint32_t>          m_next_invoke{1};
-        std::thread                    m_reader_thread;
+        erim::tickets::Ticket::Routine<3, 1, 0> m_reader_routine{};
+        std::atomic<uint32_t>                   m_reader_done{1u};
+        static erim::tickets::jump<0>           reader_thunk(void* ctx) noexcept;
 
         // Filas acumuladas durante poll() e drenadas em batch no sync()
         std::vector<erim::snapshot::SelfEntry*>                                      m_queued_reads;
@@ -360,7 +361,9 @@ namespace erim::mms
         erim::net::socket_t m_listen_sock{erim::net::kInvalidSocket};
         std::atomic<bool>   m_running{false};
         std::atomic<size_t> m_client_count{0};
-        std::thread         m_accept_thread;
+        erim::tickets::Ticket::Routine<3, 1, 0> m_accept_routine{};
+        std::atomic<uint32_t>                   m_accept_done{1u};
+        static erim::tickets::jump<0>           accept_thunk(void* ctx) noexcept;
 
         erim::lf::TicketBucket<erim::tickets::PoolNumber::COMMUNICATION_MANAGERS> m_vars_write_actor;
         std::atomic<const VarRegistry*>           m_vars_snapshot{nullptr}; // 100% wait-free raw ptr (0 refcount bounce!)
