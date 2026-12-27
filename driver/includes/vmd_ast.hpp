@@ -332,7 +332,7 @@ namespace erim::mms
 
        private:
         mutable erim::lf::TicketBucket<
-            erim::pool::PoolNumber::COMMUNICATION_MANAGERS>
+            erim::pool::IO_POOL>
             m_actor;
         AstNode m_root;
         std::map<std::string, TypeDef> m_types;

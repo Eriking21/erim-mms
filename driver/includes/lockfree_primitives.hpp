@@ -72,8 +72,7 @@ namespace erim::lf
     // Wait-free flat-combining MPSC serialized actor (0 mutex, 0 spin-loop,
     // 0 notify_all(), 0 WaitOnAddress, 0 .text pointers in Tickets)
     template <
-        erim::pool::PoolNumber TargetPool =
-            erim::pool::PoolNumber::COMMUNICATION_MANAGERS>
+        erim::pool::PoolId TargetPool = erim::pool::IO_POOL>
     class TicketBucket {
        public:
         TicketBucket() noexcept = default;

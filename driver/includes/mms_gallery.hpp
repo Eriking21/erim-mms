@@ -436,7 +436,7 @@ namespace erim::mms
         std::atomic<uint32_t> m_accept_done{1u};
         static erim::pool::jump<0> accept_thunk(void* ctx) noexcept;
 
-        erim::lf::TicketBucket<erim::pool::PoolNumber::COMMUNICATION_MANAGERS>
+        erim::lf::TicketBucket<erim::pool::IO_POOL>
             m_vars_write_actor;
         std::atomic<const VarRegistry*> m_vars_snapshot{
             nullptr
@@ -444,7 +444,7 @@ namespace erim::mms
         std::vector<std::unique_ptr<VarRegistry>> m_vars_owned;
         std::atomic<uint64_t> m_vars_epoch{1};
 
-        erim::lf::TicketBucket<erim::pool::PoolNumber::COMMUNICATION_MANAGERS>
+        erim::lf::TicketBucket<erim::pool::IO_POOL>
             m_sessions_actor;
         std::vector<std::shared_ptr<Session>> m_sessions;
 

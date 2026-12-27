@@ -159,13 +159,44 @@ namespace erim::mms
             out.insert(out.end(), raw + start, raw + 8);
         }
 
-        inline bool mms_write_snap_u(const Snap* snap, Unified_t u) noexcept {
+        template <typename T>
+        inline bool mms_submit_write(
+            uint8_t* token_ptr, const Snap* snap, const T& v
+        ) noexcept {
             if (!snap) return false;
-            auto* dev = erim::snapshot::find_device(
-                erim::snapshot::snap_owner_id(snap)
-            );
-            if (!dev || !dev->has_owner_key) return false;
-            return erim::snapshot::submit_write(dev->owner_key, snap, u);
+            erim::snapshot::SnapWriteReq req{};
+            req.ro_snap    = snap;
+            if constexpr (
+                std::is_same_v<
+                    std::decay_t<T>,
+                    erim::TrivialVarlen<const char, erim::pool::TicketHead>>
+                || std::is_same_v<
+                    std::decay_t<T>,
+                    erim::TrivialVarlen<const uint8_t, erim::pool::TicketHead>>) {
+                req.val.ptr = (void*)v.ptr;
+            } else {
+                req.val = Unified_t{v};
+            }
+            req.token_ptr  = token_ptr;
+            uint32_t st    = 0u;
+            std::atomic<uint32_t> done{0u};
+            req.out_status = &st;
+            req.out_done   = &done;
+            erim::Routine<erim::pool::SNAPSHOT_POOL>()
+                .service<
+                    erim::pool::ServiceId::Snapshot,
+                    erim::pool::SnapTask::SnapWrite>(req)
+                .deliver();
+            while (done.load(std::memory_order_acquire) == 0u) {
+                erim::pool::runtime().hooks.pool_slot_wait(
+                    (erim::pool::Ticket*)&done, 0u
+                );
+            }
+            return st == 0u;
+        }
+
+        inline bool mms_write_snap_u(const Snap* snap, Unified_t u) noexcept {
+            return mms_submit_write(nullptr, snap, u);
         }
 
         // Zero-alloc scalar BER encoder directly onto a reused flat buffer!
@@ -768,34 +799,28 @@ namespace erim::mms
         Snap* snap, Snap::Pipe /*pipe*/, std::string_view text
     ) noexcept {
         if (!snap) return;
-        auto* dev =
-            erim::snapshot::find_device(erim::snapshot::snap_owner_id(snap));
-        if (!dev || !dev->has_owner_key) return;
         if (text.empty()) {
-            erim::snapshot::submit_write(
-                dev->owner_key, snap, erim::pool::TrivialVarlen<const char>{}
+            mms_submit_write(
+                nullptr, snap, erim::pool::TrivialVarlen<const char>{}
             );
             return;
         }
         erim::pool::TrivialVarlen<const char> vec(text.data(), text.size());
-        erim::snapshot::submit_write(dev->owner_key, snap, vec);
+        mms_submit_write(nullptr, snap, vec);
     }
 
     void publish_bytes_snap(
         Snap* snap, Snap::Pipe /*pipe*/, const uint8_t* data, size_t len
     ) noexcept {
         if (!snap) return;
-        auto* dev =
-            erim::snapshot::find_device(erim::snapshot::snap_owner_id(snap));
-        if (!dev || !dev->has_owner_key) return;
         if (!data || len == 0) {
-            erim::snapshot::submit_write(
-                dev->owner_key, snap, erim::pool::TrivialVarlen<const uint8_t>{}
+            mms_submit_write(
+                nullptr, snap, erim::pool::TrivialVarlen<const uint8_t>{}
             );
             return;
         }
         erim::pool::TrivialVarlen<const uint8_t> vec(data, len);
-        erim::snapshot::submit_write(dev->owner_key, snap, vec);
+        mms_submit_write(nullptr, snap, vec);
     }
 
     std::string read_string_snap(const Snap* snap, Snap::Pipe pipe) {
@@ -1031,25 +1056,24 @@ namespace erim::mms
         m_alive.store(true, std::memory_order_release);
         m_connecting.store(false, std::memory_order_release);
         if (connected && has_owner_key) {
-            erim::snapshot::submit_write(owner_key, connected, true);
+            mms_submit_write(owner_key, connected, true);
         }
 
         m_reader_done.store(0u, std::memory_order_release);
-        erim::snapshot::register_device_service();
-        erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS)
+                erim::pool::pool(erim::pool::IO_POOL)
             .add_threads(1u);
         m_reader_routine[0]           = erim::pool::Ticket{};
         m_reader_routine[0].value.ptr = (void*)this;
         m_reader_routine[1]           = erim::pool::Ticket{
                       .head = erim::pool::Ticket::Head::make(
                 erim::pool::ServiceId::DeviceCall, 0u,
-                erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+                erim::pool::IO_POOL
             ),
                       .idx   = 1u,
                       .value = {.ptr = (void*)&MmsClientDevice::reader_thunk}
         };
         m_reader_routine[2] = erim::pool::Ticket{};
-        m_reader_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
+        m_reader_routine.store(erim::pool::IO_POOL);
     }
 
     erim::pool::jump<0> MmsClientDevice::reader_thunk(void* ctx) noexcept {
@@ -1105,7 +1129,7 @@ namespace erim::mms
         m_queued_reads.clear();
         m_queued_writes.clear();
         if (connected && has_owner_key) {
-            erim::snapshot::submit_write(owner_key, connected, false);
+            mms_submit_write(owner_key, connected, false);
         }
     }
 
@@ -1710,7 +1734,7 @@ namespace erim::mms
 
         const uint32_t inv =
             self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-        auto cont = st->master_at(5u, erim::pool::FILE_MANAGERS);
+        auto cont = st->master_at(5u, erim::pool::FILE_POOL);
         if (!self->send_service_ticket(
                 inv, build_file_open_request(inv, st->remote_name, 0), cont,
                 &st->last_resp, &st->resp_ok
@@ -1760,11 +1784,11 @@ namespace erim::mms
             st->failed = true;
             st->error =
                 "Nao foi possivel criar arquivo local: " + st->local_path;
-            st->master_at(14u, erim::pool::COMMUNICATION_MANAGERS).store();
+            st->master_at(14u, erim::pool::IO_POOL).store();
             return erim::pool::jump<1u>::Success;
         }
 
-        st->master_at(8u, erim::pool::COMMUNICATION_MANAGERS).store();
+        st->master_at(8u, erim::pool::IO_POOL).store();
         return erim::pool::jump<1u>::Success;
     }
 
@@ -1776,14 +1800,14 @@ namespace erim::mms
 
         const uint32_t inv =
             self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-        auto cont = st->master_at(11u, erim::pool::FILE_MANAGERS);
+        auto cont = st->master_at(11u, erim::pool::FILE_POOL);
         if (!self->send_service_ticket(
                 inv, build_file_read_request(inv, st->frsm_id), cont,
                 &st->last_resp, &st->resp_ok
             )) {
             st->failed = true;
             st->error  = "Falha ao enviar FileReadRequest";
-            st->master_at(14u, erim::pool::COMMUNICATION_MANAGERS).store();
+            st->master_at(14u, erim::pool::IO_POOL).store();
         }
         return erim::pool::jump<1u>::Success;
     }
@@ -1798,7 +1822,7 @@ namespace erim::mms
         if (!st->resp_ok || st->last_resp.children.size() < 2) {
             st->failed = true;
             st->error  = "FileReadResponse invalida ou erro remoto";
-            st->master_at(14u, erim::pool::COMMUNICATION_MANAGERS).store();
+            st->master_at(14u, erim::pool::IO_POOL).store();
             return erim::pool::jump<1u>::Success;
         }
 
@@ -1826,12 +1850,12 @@ namespace erim::mms
         }
 
         if (more) {
-            st->master_at(8u, erim::pool::COMMUNICATION_MANAGERS).store();
+            st->master_at(8u, erim::pool::IO_POOL).store();
         }
         else {
             st->fout.flush();
             st->fout.close();
-            st->master_at(14u, erim::pool::COMMUNICATION_MANAGERS).store();
+            st->master_at(14u, erim::pool::IO_POOL).store();
         }
         return erim::pool::jump<1u>::Success;
     }
@@ -1871,7 +1895,7 @@ namespace erim::mms
         if (progress_snap)
             mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
-        const uint32_t dev_idx = erim::snapshot::device_index(this);
+        const uint32_t dev_idx = this->device_uid;
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire)
             || !m_conn) {
             if (result) {
@@ -1986,7 +2010,7 @@ namespace erim::mms
             st->routine[pos + 1u] = Ticket{};
             st->routine[pos + 2u] = Ticket{
                          .head =
-                    Ticket::Head::make(ServiceId::Noop, 0u, ROUTINE_MANAGERS),
+                    Ticket::Head::make(ServiceId::Noop, 0u, ROUTINE_POOL),
                          .idx   = noop_idx,
                          .value = Unified_t::zero()
             };
@@ -2000,13 +2024,13 @@ namespace erim::mms
         auto* sess      = (erim::pool::SessionSlot*)(&st->routine[1]);
         sess->dev       = this;
         sess->callbacks = kTransferCallbacks;
-        set_step(2u, COMMUNICATION_MANAGERS, 1u);
-        set_step(5u, FILE_MANAGERS, 2u);
-        set_step(8u, COMMUNICATION_MANAGERS, 3u);
-        set_step(11u, FILE_MANAGERS, 4u);
-        set_step(14u, COMMUNICATION_MANAGERS, 5u, 16u);
+        set_step(2u, IO_POOL, 1u);
+        set_step(5u, FILE_POOL, 2u);
+        set_step(8u, IO_POOL, 3u);
+        set_step(11u, FILE_POOL, 4u);
+        set_step(14u, IO_POOL, 5u, 16u);
 
-        st->master_at(2u, COMMUNICATION_MANAGERS).store();
+        st->master_at(2u, IO_POOL).store();
         return true;
     }
 
@@ -2036,7 +2060,7 @@ namespace erim::mms
         }
         st->chunk_len = to_read;
 
-        st->master_at(5u, erim::pool::COMMUNICATION_MANAGERS).store();
+        st->master_at(5u, erim::pool::IO_POOL).store();
         return erim::pool::jump<1u>::Success;
     }
 
@@ -2049,7 +2073,7 @@ namespace erim::mms
         const bool more = (st->offset + st->chunk_len < st->total_bytes);
         const uint32_t inv =
             self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-        auto cont = st->master_at(8u, erim::pool::FILE_MANAGERS);
+        auto cont = st->master_at(8u, erim::pool::FILE_POOL);
         if (!self->send_service_ticket(
                 inv,
                 build_obtain_file_chunk_request(
@@ -2088,7 +2112,7 @@ namespace erim::mms
         }
 
         if (st->offset < st->total_bytes) {
-            st->master_at(2u, erim::pool::FILE_MANAGERS).store();
+            st->master_at(2u, erim::pool::FILE_POOL).store();
             return erim::pool::jump<1u>::Success;
         }
 
@@ -2114,7 +2138,7 @@ namespace erim::mms
         if (progress_snap)
             mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
 
-        const uint32_t dev_idx = erim::snapshot::device_index(this);
+        const uint32_t dev_idx = this->device_uid;
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire)
             || !m_conn) {
             if (result) {
@@ -2206,7 +2230,7 @@ namespace erim::mms
             st->routine[pos + 1u] = Ticket{};
             st->routine[pos + 2u] = Ticket{
                          .head =
-                    Ticket::Head::make(ServiceId::Noop, 0u, ROUTINE_MANAGERS),
+                    Ticket::Head::make(ServiceId::Noop, 0u, ROUTINE_POOL),
                          .idx   = noop_idx,
                          .value = Unified_t::zero()
             };
@@ -2220,11 +2244,11 @@ namespace erim::mms
         auto* sess      = (erim::pool::SessionSlot*)(&st->routine[1]);
         sess->dev       = this;
         sess->callbacks = kUploadCallbacks;
-        set_step(2u, FILE_MANAGERS, 1u);
-        set_step(5u, COMMUNICATION_MANAGERS, 2u);
-        set_step(8u, FILE_MANAGERS, 3u);
+        set_step(2u, FILE_POOL, 1u);
+        set_step(5u, IO_POOL, 2u);
+        set_step(8u, FILE_POOL, 3u);
 
-        st->master_at(2u, FILE_MANAGERS).store();
+        st->master_at(2u, FILE_POOL).store();
         return true;
     }
 
@@ -2437,7 +2461,7 @@ namespace erim::mms
         m_alive.store(false, std::memory_order_seq_cst);
         fail_all_service_calls();
         if (connected && has_owner_key) {
-            erim::snapshot::submit_write(owner_key, connected, false);
+            mms_submit_write(owner_key, connected, false);
         }
     }
 
@@ -2549,10 +2573,29 @@ namespace erim::mms
                     (uint16_t)((idx0 % 65535u) + 1u)
                 );
             }
-            Snap* s = erim::snapshot::resolve_or_create(
-                es_uid, device_uid, var_type_to_type_code(leaf.type), k1, k2,
-                init
-            );
+            Snap* s = nullptr;
+            {
+                erim::snapshot::SnapResolveOrCreateReq rreq{};
+                (void)k1;
+                (void)k2;
+                rreq.snap_uid    = es_uid;
+                rreq.device_uid  = device_uid;
+                rreq.type        = var_type_to_type_code(leaf.type);
+                rreq.initial_val = init;
+                std::atomic<uint32_t> rdone{0u};
+                rreq.out_snap   = &s;
+                rreq.out_done   = &rdone;
+                erim::Routine<erim::pool::SNAPSHOT_POOL>()
+                    .service<
+                        erim::pool::ServiceId::Snapshot,
+                        erim::pool::SnapTask::SnapResolveOrCreate>(rreq)
+                    .deliver();
+                while (rdone.load(std::memory_order_acquire) == 0u) {
+                    erim::pool::runtime().hooks.pool_slot_wait(
+                        (erim::pool::Ticket*)&rdone, 0u
+                    );
+                }
+            }
             if (!s) continue;
             if (leaf.type == VarType::OctetString && leaf.value.oct_val.ptr) {
                 publish_bytes_snap(
@@ -2582,24 +2625,23 @@ namespace erim::mms
             return;
         }
         if (connected && has_owner_key) {
-            erim::snapshot::submit_write(owner_key, connected, true);
+            mms_submit_write(owner_key, connected, true);
         }
         m_accept_done.store(0u, std::memory_order_release);
-        erim::snapshot::register_device_service();
-        erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS)
+                erim::pool::pool(erim::pool::IO_POOL)
             .add_threads(1u);
         m_accept_routine[0]           = erim::pool::Ticket{};
         m_accept_routine[0].value.ptr = (void*)this;
         m_accept_routine[1]           = erim::pool::Ticket{
                       .head = erim::pool::Ticket::Head::make(
                 erim::pool::ServiceId::DeviceCall, 0u,
-                erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+                erim::pool::IO_POOL
             ),
                       .idx   = 1u,
                       .value = {.ptr = (void*)&MmsServerDevice::accept_thunk}
         };
         m_accept_routine[2] = erim::pool::Ticket{};
-        m_accept_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
+        m_accept_routine.store(erim::pool::IO_POOL);
     }
 
     erim::pool::jump<0> MmsServerDevice::accept_thunk(void* ctx) noexcept {
@@ -2626,7 +2668,7 @@ namespace erim::mms
         }
         m_sessions_actor.exec([&]() { m_sessions.clear(); });
         if (connected && has_owner_key) {
-            erim::snapshot::submit_write(owner_key, connected, false);
+            mms_submit_write(owner_key, connected, false);
         }
     }
 
@@ -2734,21 +2776,21 @@ namespace erim::mms
             auto* job =
                 new (std::nothrow) MmsSessionJob{this, std::move(sess), {}};
             if (job) {
-                erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS)
+                erim::pool::pool(erim::pool::IO_POOL)
                     .add_threads(1u);
                 job->run_routine[0]           = erim::pool::Ticket{};
                 job->run_routine[0].value.ptr = (void*)job;
                 job->run_routine[1]           = erim::pool::Ticket{
                               .head = erim::pool::Ticket::Head::make(
                         erim::pool::ServiceId::DeviceCall, 0u,
-                        erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+                        erim::pool::IO_POOL
                     ),
                               .idx   = 1u,
                               .value = {.ptr = (void*)&MmsSessionJob::run_thunk}
                 };
                 job->run_routine[2] = erim::pool::Ticket{};
                 job->run_routine.store(
-                    erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+                    erim::pool::IO_POOL
                 );
             }
         }

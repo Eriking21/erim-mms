@@ -54,21 +54,20 @@ namespace erim::mms
 
         m_connected.store(true, std::memory_order_release);
         m_reader_done.store(0u, std::memory_order_release);
-        erim::snapshot::register_device_service();
-        erim::pool::pool(erim::pool::PoolNumber::COMMUNICATION_MANAGERS)
+        erim::pool::pool(erim::pool::IO_POOL)
             .add_threads(1u);
         m_reader_routine[0]           = erim::pool::Ticket{};
         m_reader_routine[0].value.ptr = (void*)this;
         m_reader_routine[1]           = erim::pool::Ticket{
                       .head = erim::pool::Ticket::Head::make(
                 erim::pool::ServiceId::DeviceCall, 0u,
-                erim::pool::PoolNumber::COMMUNICATION_MANAGERS
+                erim::pool::IO_POOL
             ),
                       .idx   = 1u,
                       .value = {.ptr = (void*)&MmsClient::reader_thunk}
         };
         m_reader_routine[2] = erim::pool::Ticket{};
-        m_reader_routine.store(erim::pool::PoolNumber::COMMUNICATION_MANAGERS);
+        m_reader_routine.store(erim::pool::IO_POOL);
         return true;
     }
 

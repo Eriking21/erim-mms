@@ -129,7 +129,7 @@ namespace erim::mms
         std::atomic<uint32_t> m_reader_done{1u};
         static erim::pool::jump<0> reader_thunk(void* ctx) noexcept;
 
-        erim::lf::TicketBucket<erim::pool::PoolNumber::COMMUNICATION_MANAGERS>
+        erim::lf::TicketBucket<erim::pool::IO_POOL>
             m_cb_actor;
         ReportCallback m_report_cb;
 
