@@ -1,16 +1,12 @@
-# ==============================================================================
-# Custom CMake Module: Project Dependencies (erim_primitives, erim_tickets, erim_snapshot, json)
-# ==============================================================================
-
 set(ERIM_PRIMITIVES_DIR "${PROJECT_SOURCE_DIR}/../erim-primitives" CACHE PATH "Path to erim_primitives repository")
-set(ERIM_TICKETS_DIR    "${PROJECT_SOURCE_DIR}/../erim-pools"    CACHE PATH "Path to erim_tickets repository")
-set(ERIM_SNAPSHOT_DIR    "${PROJECT_SOURCE_DIR}/../erim-snapshots"    CACHE PATH "Path to erim_snapshot repository")
+set(ERIM_TICKETS_DIR    "${PROJECT_SOURCE_DIR}/../erim-pools"      CACHE PATH "Path to erim_pools repository")
+set(ERIM_SNAPSHOT_DIR   "${PROJECT_SOURCE_DIR}/../erim-snapshots"  CACHE PATH "Path to erim_snapshots repository")
 
-if(NOT TARGET erim::snapshot)
+if(NOT TARGET erim::snapshots_headers)
     if(EXISTS "${ERIM_SNAPSHOT_DIR}/CMakeLists.txt")
         add_subdirectory("${ERIM_SNAPSHOT_DIR}" "${CMAKE_BINARY_DIR}/erim_snapshot")
     else()
-        message(FATAL_ERROR "[erim-mms] erim_snapshot not found at '${ERIM_SNAPSHOT_DIR}'. Set ERIM_SNAPSHOT_DIR or clone erim_snapshot alongside erim-mms.")
+        message(FATAL_ERROR "[erim-mms] erim-snapshots not found at '${ERIM_SNAPSHOT_DIR}'.")
     endif()
 endif()
 
@@ -21,8 +17,8 @@ target_include_directories(erim_mms_deps INTERFACE
 )
 
 target_link_libraries(erim_mms_deps INTERFACE
-    erim::snapshot
-    erim::tickets
+    erim::snapshots_headers
+    erim::pools_headers
     erim::primitives
 )
 

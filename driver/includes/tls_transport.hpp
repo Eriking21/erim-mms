@@ -1,9 +1,9 @@
 #pragma once
 
 #if defined(_WIN32)
-#include "tls_transport.win.hpp"
+#    include "tls_transport.win.hpp"
 #else
-#include "tls_transport.unix.hpp"
+#    include "tls_transport.unix.hpp"
 #endif
 
 #include "net_socket.hpp"
@@ -26,8 +26,8 @@ namespace erim::tls
         TlsServerContext(const TlsServerContext&)            = delete;
         TlsServerContext& operator=(const TlsServerContext&) = delete;
 
-        bool              initialize(std::string& error_out);
-        bool              is_ready() const noexcept;
+        bool initialize(std::string& error_out);
+        bool is_ready() const noexcept;
         TlsNativeContext* native_handle() noexcept;
 
        private:
@@ -44,15 +44,16 @@ namespace erim::tls
         TlsConnection(const TlsConnection&)            = delete;
         TlsConnection& operator=(const TlsConnection&) = delete;
 
-        bool    handshake_server(std::string& error_out);
-        bool    handshake_client(std::string_view server_host, std::string& error_out);
-        bool    send_all(const uint8_t* data, size_t len);
-        bool    recv_exact(uint8_t* out, size_t len);
+        bool handshake_server(std::string& error_out);
+        bool
+        handshake_client(std::string_view server_host, std::string& error_out);
+        bool send_all(const uint8_t* data, size_t len);
+        bool recv_exact(uint8_t* out, size_t len);
         int64_t recv_some(uint8_t* out, size_t max_len);
-        bool    has_buffered_data() const noexcept;
-        void    shutdown();
+        bool has_buffered_data() const noexcept;
+        void shutdown();
 
        private:
         std::unique_ptr<TlsNativeConn> m_conn;
     };
-} // namespace erim::tls
+}  // namespace erim::tls

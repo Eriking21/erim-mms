@@ -31,12 +31,12 @@ namespace erim::ber
         inline constexpr uint32_t UtcTime         = 0x17;
         inline constexpr uint32_t GeneralizedTime = 0x18;
         inline constexpr uint32_t VisibleString   = 0x1A;
-    } // namespace UniversalTag
+    }  // namespace UniversalTag
 
     struct BerNode {
-        TagClass             cls{TagClass::Universal};
-        bool                 constructed{false};
-        uint32_t             tag{0};
+        TagClass cls{TagClass::Universal};
+        bool constructed{false};
+        uint32_t tag{0};
         std::vector<uint8_t> value;
         std::vector<BerNode> children;
 
@@ -45,21 +45,23 @@ namespace erim::ber
     };
 
     // Low-level TLV encoding
-    void append_tag(std::vector<uint8_t>& out, TagClass cls, bool constructed, uint32_t tag);
+    void append_tag(
+        std::vector<uint8_t>& out, TagClass cls, bool constructed, uint32_t tag
+    );
     void append_length(std::vector<uint8_t>& out, size_t len);
     void append_tlv(
         std::vector<uint8_t>& out,
-        TagClass              cls,
-        bool                  constructed,
-        uint32_t              tag,
-        const uint8_t*        content,
-        size_t                content_len
+        TagClass cls,
+        bool constructed,
+        uint32_t tag,
+        const uint8_t* content,
+        size_t content_len
     );
     void append_tlv(
-        std::vector<uint8_t>&       out,
-        TagClass                    cls,
-        bool                        constructed,
-        uint32_t                    tag,
+        std::vector<uint8_t>& out,
+        TagClass cls,
+        bool constructed,
+        uint32_t tag,
         const std::vector<uint8_t>& content
     );
 
@@ -71,23 +73,69 @@ namespace erim::ber
     std::vector<uint8_t> encode_oid_bytes(std::string_view dotted_oid);
     std::vector<uint8_t> encode_bitstring_bytes(const std::vector<bool>& bits);
 
-    void append_bool(std::vector<uint8_t>& out, bool v, TagClass cls = TagClass::Universal, uint32_t tag = UniversalTag::Boolean);
-    void append_int(std::vector<uint8_t>& out, int64_t v, TagClass cls = TagClass::Universal, uint32_t tag = UniversalTag::Integer);
-    void append_uint(std::vector<uint8_t>& out, uint64_t v, TagClass cls = TagClass::Universal, uint32_t tag = UniversalTag::Integer);
-    void append_string(std::vector<uint8_t>& out, std::string_view s, TagClass cls = TagClass::Universal, uint32_t tag = UniversalTag::VisibleString);
-    void append_oid(std::vector<uint8_t>& out, std::string_view dotted_oid, TagClass cls = TagClass::Universal, uint32_t tag = UniversalTag::ObjectId);
-    void append_bitstring(std::vector<uint8_t>& out, const std::vector<bool>& bits, TagClass cls = TagClass::Universal, uint32_t tag = UniversalTag::BitString);
-    void append_null(std::vector<uint8_t>& out, TagClass cls = TagClass::Universal, uint32_t tag = UniversalTag::Null);
+    void append_bool(
+        std::vector<uint8_t>& out,
+        bool v,
+        TagClass cls = TagClass::Universal,
+        uint32_t tag = UniversalTag::Boolean
+    );
+    void append_int(
+        std::vector<uint8_t>& out,
+        int64_t v,
+        TagClass cls = TagClass::Universal,
+        uint32_t tag = UniversalTag::Integer
+    );
+    void append_uint(
+        std::vector<uint8_t>& out,
+        uint64_t v,
+        TagClass cls = TagClass::Universal,
+        uint32_t tag = UniversalTag::Integer
+    );
+    void append_string(
+        std::vector<uint8_t>& out,
+        std::string_view s,
+        TagClass cls = TagClass::Universal,
+        uint32_t tag = UniversalTag::VisibleString
+    );
+    void append_oid(
+        std::vector<uint8_t>& out,
+        std::string_view dotted_oid,
+        TagClass cls = TagClass::Universal,
+        uint32_t tag = UniversalTag::ObjectId
+    );
+    void append_bitstring(
+        std::vector<uint8_t>& out,
+        const std::vector<bool>& bits,
+        TagClass cls = TagClass::Universal,
+        uint32_t tag = UniversalTag::BitString
+    );
+    void append_null(
+        std::vector<uint8_t>& out,
+        TagClass cls = TagClass::Universal,
+        uint32_t tag = UniversalTag::Null
+    );
 
     // Decoding (supports short, long, Base-128 tags, and indefinite length 0x80..0x00 0x00)
-    bool decode_tlv(const uint8_t* data, size_t len, size_t& offset, BerNode& out, int depth = 0);
-    bool decode_children(const uint8_t* data, size_t len, std::vector<BerNode>& out, int depth = 0);
+    bool decode_tlv(
+        const uint8_t* data,
+        size_t len,
+        size_t& offset,
+        BerNode& out,
+        int depth = 0
+    );
+    bool decode_children(
+        const uint8_t* data,
+        size_t len,
+        std::vector<BerNode>& out,
+        int depth = 0
+    );
 
     bool decode_bool(const std::vector<uint8_t>& bytes, bool& out);
     bool decode_int64(const std::vector<uint8_t>& bytes, int64_t& out);
     bool decode_uint64(const std::vector<uint8_t>& bytes, uint64_t& out);
     bool decode_float_mms(const std::vector<uint8_t>& bytes, double& out);
     bool decode_oid(const std::vector<uint8_t>& bytes, std::string& out);
-    bool decode_bitstring(const std::vector<uint8_t>& bytes, std::vector<bool>& out);
+    bool
+    decode_bitstring(const std::vector<uint8_t>& bytes, std::vector<bool>& out);
     std::string decode_string(const std::vector<uint8_t>& bytes);
-} // namespace erim::ber
+}  // namespace erim::ber

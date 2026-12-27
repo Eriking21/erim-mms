@@ -5,6 +5,6 @@
 
 namespace erim::net
 {
-    using socket_t = SOCKET;
+    using socket_t                           = SOCKET;
     inline constexpr socket_t kInvalidSocket = INVALID_SOCKET;
-} // namespace erim::net
+}  // namespace erim::net

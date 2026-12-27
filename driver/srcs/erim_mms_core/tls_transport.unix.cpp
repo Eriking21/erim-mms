@@ -5,7 +5,7 @@ namespace erim::tls
     struct TlsNativeConn {
 #if defined(ERIM_HAS_OPENSSL)
         SSL_CTX* owned_ctx{nullptr};
-        SSL*     ssl{nullptr};
+        SSL* ssl{nullptr};
 #else
         void* dummy{nullptr};
 #endif
@@ -33,7 +33,7 @@ namespace erim::tls
             return false;
         }
         EVP_PKEY* pkey = EVP_RSA_gen(2048);
-        X509*     x509 = X509_new();
+        X509* x509     = X509_new();
         if (!pkey || !x509) {
             if (pkey) EVP_PKEY_free(pkey);
             if (x509) X509_free(x509);
@@ -45,12 +45,15 @@ namespace erim::tls
         X509_gmtime_adj(X509_get_notAfter(x509), 315360000L);
         X509_set_pubkey(x509, pkey);
         X509_NAME* name = X509_get_subject_name(x509);
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("erim-mms"), -1, -1, 0);
+        X509_NAME_add_entry_by_txt(
+            name, "CN", MBSTRING_ASC, (const unsigned char*)("erim-mms"), -1,
+            -1, 0
+        );
         X509_set_issuer_name(x509, name);
         X509_sign(x509, pkey, EVP_sha256());
 
         bool ok = (SSL_CTX_use_certificate(m_ctx->ctx, x509) == 1)
-               && (SSL_CTX_use_PrivateKey(m_ctx->ctx, pkey) == 1);
+                  && (SSL_CTX_use_PrivateKey(m_ctx->ctx, pkey) == 1);
         X509_free(x509);
         EVP_PKEY_free(pkey);
         if (!ok) {
@@ -78,7 +81,9 @@ namespace erim::tls
         return m_ctx.get();
     }
 
-    TlsConnection::TlsConnection(TlsServerContext& ctx, erim::net::socket_t sock)
+    TlsConnection::TlsConnection(
+        TlsServerContext& ctx, erim::net::socket_t sock
+    )
         : m_conn(std::make_unique<TlsNativeConn>()) {
         m_conn->sock = sock;
 #if defined(ERIM_HAS_OPENSSL)
@@ -130,7 +135,9 @@ namespace erim::tls
 #endif
     }
 
-    bool TlsConnection::handshake_client(std::string_view server_host, std::string& error_out) {
+    bool TlsConnection::handshake_client(
+        std::string_view server_host, std::string& error_out
+    ) {
 #if defined(ERIM_HAS_OPENSSL)
         if (!m_conn || !m_conn->ssl) {
             error_out = "SSL client object not initialized";
@@ -157,9 +164,9 @@ namespace erim::tls
         if (!m_conn || !m_conn->ssl) return false;
         size_t off = 0;
         while (off < len) {
-            int n = SSL_write(m_conn->ssl, data + off, static_cast<int>(len - off));
+            int n = SSL_write(m_conn->ssl, data + off, (int)(len - off));
             if (n <= 0) return false;
-            off += static_cast<size_t>(n);
+            off += (size_t)(n);
         }
         return true;
 #else
@@ -172,7 +179,7 @@ namespace erim::tls
     int64_t TlsConnection::recv_some(uint8_t* out, size_t max_len) {
 #if defined(ERIM_HAS_OPENSSL)
         if (!m_conn || !m_conn->ssl) return -1;
-        return static_cast<int64_t>(SSL_read(m_conn->ssl, out, static_cast<int>(max_len)));
+        return (int64_t)(SSL_read(m_conn->ssl, out, (int)(max_len)));
 #else
         (void)out;
         (void)max_len;
@@ -185,7 +192,7 @@ namespace erim::tls
         while (off < len) {
             int64_t n = recv_some(out + off, len - off);
             if (n <= 0) return false;
-            off += static_cast<size_t>(n);
+            off += (size_t)(n);
         }
         return true;
     }
@@ -203,4 +210,4 @@ namespace erim::tls
         if (m_conn && m_conn->ssl) SSL_shutdown(m_conn->ssl);
 #endif
     }
-} // namespace erim::tls
+}  // namespace erim::tls

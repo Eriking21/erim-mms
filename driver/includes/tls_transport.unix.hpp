@@ -1,11 +1,11 @@
 #pragma once
 
 #if defined(ERIM_HAS_OPENSSL)
-#include <openssl/err.h>
-#include <openssl/evp.h>
-#include <openssl/rsa.h>
-#include <openssl/ssl.h>
-#include <openssl/x509.h>
+#    include <openssl/err.h>
+#    include <openssl/evp.h>
+#    include <openssl/rsa.h>
+#    include <openssl/ssl.h>
+#    include <openssl/x509.h>
 #endif
 
 namespace erim::tls
@@ -17,4 +17,4 @@ namespace erim::tls
         void* dummy{nullptr};
 #endif
     };
-} // namespace erim::tls
+}  // namespace erim::tls
