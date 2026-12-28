@@ -2507,6 +2507,7 @@ namespace erim::mms
 
     size_t
     MmsServerDevice::expose_from_vmd(VmdStore& vmd, uint32_t& next_snap_uid) {
+        (void)next_snap_uid;
         auto leaves  = vmd.snapshot_all_leaves();
         size_t count = 0;
         for (const auto& leaf : leaves) {
@@ -2551,38 +2552,18 @@ namespace erim::mms
                     break;
             }
             uint32_t es_uid = 0u;
-            if (erim::snapshot::is_valid_snap_uid(next_snap_uid)) {
-                es_uid                = next_snap_uid;
-                const uint16_t node14 = erim::snapshot::snap_record(es_uid);
-                const uint16_t item16 = erim::snapshot::snap_unit(es_uid);
-                next_snap_uid         = (item16 < 65535u)
-                                            ? erim::snapshot::make_snap_uid(
-                                          node14, (uint16_t)(item16 + 1u)
-                                      )
-                                            : erim::snapshot::make_snap_uid(
-                                          (uint16_t)(node14 + 1u), 1u
-                                      );
-            }
-            else {
-                const uint32_t seq  = (next_snap_uid > 0u) ? next_snap_uid : 1u;
-                next_snap_uid       = seq + 1u;
-                const uint32_t idx0 = seq - 1u;
-                es_uid              = erim::snapshot::make_snap_uid(
-                    (uint16_t)((idx0 / 65535u)
-                               & erim::snapshot::kSnapRecordMask),
-                    (uint16_t)((idx0 % 65535u) + 1u)
-                );
-            }
             Snap* s = nullptr;
             {
                 erim::snapshot::SnapResolveOrCreateReq rreq{};
                 (void)k1;
                 (void)k2;
-                rreq.snap_uid    = es_uid;
+                rreq.name        = leaf.path.c_str();
+                rreq.snap_uid    = 0u;
                 rreq.device_uid  = device_uid;
                 rreq.type        = var_type_to_type_code(leaf.type);
                 rreq.initial_val = init;
                 std::atomic<uint32_t> rdone{0u};
+                rreq.out_uid    = &es_uid;
                 rreq.out_snap   = &s;
                 rreq.out_done   = &rdone;
                 erim::Routine<erim::pool::SNAPSHOT_POOL>()
