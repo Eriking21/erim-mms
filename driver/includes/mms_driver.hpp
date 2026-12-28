@@ -19,10 +19,12 @@ namespace erim::mms
 
     static constexpr erim::snapshot::SnapDesc kMmsDeviceSnaps[] = {
         {"dev", erim::snapshot::TypeCode::VAR_U64()},
+        {"conn", erim::snapshot::TypeCode::VAR_U64()},
     };
 
     struct MmsSnaps {
         erim::snapshot::Snap* const dev;
+        erim::snapshot::Snap* const conn;
     };
 
     struct MmsLib {
