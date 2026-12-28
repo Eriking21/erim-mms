@@ -178,21 +178,13 @@ namespace erim::mms
                 req.val = Unified_t{v};
             }
             req.token_ptr  = token_ptr;
-            uint32_t st    = 0u;
-            std::atomic<uint32_t> done{0u};
-            req.out_status = &st;
-            req.out_done   = &done;
-            erim::Routine<erim::pool::SNAPSHOT_POOL>()
+            req.out_status = nullptr;
+            req.out_done   = nullptr;
+            return erim::Routine<erim::pool::SNAPSHOT_POOL>()
                 .service<
                     erim::pool::ServiceId::Snapshot,
                     erim::pool::SnapTask::SnapWrite>(req)
                 .deliver();
-            while (done.load(std::memory_order_acquire) == 0u) {
-                erim::pool::runtime().hooks.pool_slot_wait(
-                    (erim::pool::Ticket*)&done, 0u
-                );
-            }
-            return st == 0u;
         }
 
         inline bool mms_write_snap_u(const Snap* snap, Unified_t u) noexcept {
