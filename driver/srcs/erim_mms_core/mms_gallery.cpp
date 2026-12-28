@@ -2554,7 +2554,7 @@ namespace erim::mms
             uint32_t es_uid = 0u;
             Snap* s = nullptr;
             {
-                erim::snapshot::SnapResolveOrCreateReq rreq{};
+                erim::snapshot::SnapResolveOrCreateReq rreq{};  // erim:allow-check (dynamic MMS IED leaf)
                 (void)k1;
                 (void)k2;
                 rreq.name        = leaf.path.c_str();
@@ -2569,7 +2569,7 @@ namespace erim::mms
                 erim::Routine<erim::pool::SNAPSHOT_POOL>()
                     .service<
                         erim::pool::ServiceId::Snapshot,
-                        erim::pool::SnapTask::SnapResolveOrCreate>(rreq)
+                        erim::pool::SnapTask::SnapResolveOrCreate>(rreq)  // erim:allow-check (dynamic MMS IED leaf)
                     .deliver();
                 while (rdone.load(std::memory_order_acquire) == 0u) {
                     erim::pool::runtime().hooks.pool_slot_wait(
