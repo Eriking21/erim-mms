@@ -40,20 +40,25 @@ namespace erim::mms
         ) {
             if (rel.empty() || rel.size() > 512) return false;
             if (rel.find('\0') != std::string_view::npos) return false;
+            if (rel.find(':') != std::string_view::npos) return false;
+
             std::string s(rel);
             std::replace(s.begin(), s.end(), '\\', '/');
-            while (!s.empty() && s.front() == '/') s.erase(s.begin());
-            if (s.empty() || s.find(':') != std::string::npos) return false;
+            if (s.empty() || s.front() == '/' || s.back() == '/') return false;
+            if (s.find("//") != std::string::npos) return false;
+
             std::filesystem::path p(s);
+            if (p.is_absolute() || p.has_root_name() || p.has_root_directory())
+                return false;
+
+            size_t part_count = 0u;
             for (const auto& part : p) {
-                if (part == ".." || part == ".") return false;
+                if (part.empty() || part == "." || part == "..") return false;
+                ++part_count;
             }
+            if (part_count == 0u) return false;
 
             std::error_code ec;
-            const std::filesystem::path canon_root =
-                std::filesystem::weakly_canonical(root, ec);
-            if (ec) return false;
-
             std::filesystem::path cur = root;
             for (const auto& part : p) {
                 cur /= part;
@@ -62,11 +67,8 @@ namespace erim::mms
                 ec.clear();
             }
 
-            const std::filesystem::path canon_target =
-                std::filesystem::weakly_canonical(root / p, ec);
-            if (ec || !is_path_within(canon_root, canon_target)) return false;
-            if (canon_target == canon_root) return false;
-            out = canon_target;
+            if (!is_path_within(root, cur) || cur == root) return false;
+            out = cur;
             return true;
         }
 

@@ -106,30 +106,21 @@ namespace erim::net
         int timeout_ms,
         std::string& err_out
     ) {
-        addrinfo hints{};
-        hints.ai_family   = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        hints.ai_protocol = IPPROTO_TCP;
-
         std::string host_s(host);
         std::string port_s = std::to_string(port);
-        addrinfo* res      = nullptr;
-        int rc = ::getaddrinfo(host_s.c_str(), port_s.c_str(), &hints, &res);
-        if (rc != 0 || !res) {
-            err_out = "Falha ao resolver endereco '" + host_s + "' (code "
-                      + std::to_string(rc) + ")";
-            return INVALID_SOCKET;
-        }
+        int last_err       = 0;
 
-        socket_t s   = INVALID_SOCKET;
-        int last_err = 0;
-        for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
-            s = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-            if (s == INVALID_SOCKET) continue;
+        auto try_connect = [&](int family,
+                               int socktype,
+                               int protocol,
+                               const sockaddr* addr,
+                               int addrlen) -> socket_t {
+            socket_t s = ::socket(family, socktype, protocol);
+            if (s == INVALID_SOCKET) return INVALID_SOCKET;
 
             u_long nonblock = 1;
             ::ioctlsocket(s, FIONBIO, &nonblock);
-            int cr = ::connect(s, p->ai_addr, (int)(p->ai_addrlen));
+            int cr = ::connect(s, addr, addrlen);
             if (cr != 0) {
                 int we = WSAGetLastError();
                 if (we == WSAEWOULDBLOCK || we == WSAEINPROGRESS) {
@@ -161,10 +152,62 @@ namespace erim::net
                 ::ioctlsocket(s, FIONBIO, &nonblock);
                 set_nodelay(s);
                 set_keepalive(s);
-                break;
+                return s;
             }
             ::closesocket(s);
-            s = INVALID_SOCKET;
+            return INVALID_SOCKET;
+        };
+
+        // Fast-path for numeric IPv4 / IPv6 literals: avoid blocking DNS
+        sockaddr_in addr4{};
+        if (::inet_pton(AF_INET, host_s.c_str(), &addr4.sin_addr) == 1) {
+            addr4.sin_family = AF_INET;
+            addr4.sin_port   = htons(port);
+            socket_t s       = try_connect(
+                AF_INET, SOCK_STREAM, IPPROTO_TCP, (const sockaddr*)(&addr4),
+                (int)sizeof(addr4)
+            );
+            if (s == INVALID_SOCKET) {
+                err_out = "Falha ao conectar em " + host_s + ":" + port_s
+                          + " (WSA " + std::to_string(last_err) + ")";
+            }
+            return s;
+        }
+        sockaddr_in6 addr6{};
+        if (::inet_pton(AF_INET6, host_s.c_str(), &addr6.sin6_addr) == 1) {
+            addr6.sin6_family = AF_INET6;
+            addr6.sin6_port   = htons(port);
+            socket_t s        = try_connect(
+                AF_INET6, SOCK_STREAM, IPPROTO_TCP, (const sockaddr*)(&addr6),
+                (int)sizeof(addr6)
+            );
+            if (s == INVALID_SOCKET) {
+                err_out = "Falha ao conectar em " + host_s + ":" + port_s
+                          + " (WSA " + std::to_string(last_err) + ")";
+            }
+            return s;
+        }
+
+        addrinfo hints{};
+        hints.ai_family   = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+
+        addrinfo* res = nullptr;
+        int rc = ::getaddrinfo(host_s.c_str(), port_s.c_str(), &hints, &res);
+        if (rc != 0 || !res) {
+            err_out = "Falha ao resolver endereco '" + host_s + "' (code "
+                      + std::to_string(rc) + ")";
+            return INVALID_SOCKET;
+        }
+
+        socket_t s = INVALID_SOCKET;
+        for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
+            s = try_connect(
+                p->ai_family, p->ai_socktype, p->ai_protocol, p->ai_addr,
+                (int)(p->ai_addrlen)
+            );
+            if (s != INVALID_SOCKET) break;
         }
         ::freeaddrinfo(res);
 

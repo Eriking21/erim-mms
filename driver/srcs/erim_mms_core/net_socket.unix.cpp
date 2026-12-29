@@ -95,29 +95,21 @@ namespace erim::net
         int timeout_ms,
         std::string& err_out
     ) {
-        addrinfo hints{};
-        hints.ai_family   = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-
         std::string host_s(host);
         std::string port_s = std::to_string(port);
-        addrinfo* res      = nullptr;
-        int rc = ::getaddrinfo(host_s.c_str(), port_s.c_str(), &hints, &res);
-        if (rc != 0 || !res) {
-            err_out = "Falha ao resolver endereco '" + host_s
-                      + "': " + ::gai_strerror(rc);
-            return -1;
-        }
+        int last_err       = 0;
 
-        socket_t s   = -1;
-        int last_err = 0;
-        for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
-            s = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-            if (s < 0) continue;
+        auto try_connect = [&](int family,
+                               int socktype,
+                               int protocol,
+                               const sockaddr* addr,
+                               socklen_t addrlen) -> socket_t {
+            socket_t s = ::socket(family, socktype, protocol);
+            if (s < 0) return -1;
 
             int flags = ::fcntl(s, F_GETFL, 0);
             ::fcntl(s, F_SETFL, flags | O_NONBLOCK);
-            int cr = ::connect(s, p->ai_addr, p->ai_addrlen);
+            int cr = ::connect(s, addr, addrlen);
             if (cr != 0 && errno == EINPROGRESS) {
                 pollfd pfd{s, POLLOUT, 0};
                 int pr = ::poll(&pfd, 1, timeout_ms);
@@ -141,10 +133,61 @@ namespace erim::net
                 ::fcntl(s, F_SETFL, flags);
                 set_nodelay(s);
                 set_keepalive(s);
-                break;
+                return s;
             }
             ::close(s);
-            s = -1;
+            return -1;
+        };
+
+        // Fast-path for numeric IPv4 / IPv6 literals: avoid blocking DNS
+        sockaddr_in addr4{};
+        if (::inet_pton(AF_INET, host_s.c_str(), &addr4.sin_addr) == 1) {
+            addr4.sin_family = AF_INET;
+            addr4.sin_port   = htons(port);
+            socket_t s       = try_connect(
+                AF_INET, SOCK_STREAM, IPPROTO_TCP, (const sockaddr*)(&addr4),
+                (socklen_t)sizeof(addr4)
+            );
+            if (s < 0) {
+                err_out = "Falha ao conectar em " + host_s + ":" + port_s + ": "
+                          + std::strerror(last_err);
+            }
+            return s;
+        }
+        sockaddr_in6 addr6{};
+        if (::inet_pton(AF_INET6, host_s.c_str(), &addr6.sin6_addr) == 1) {
+            addr6.sin6_family = AF_INET6;
+            addr6.sin6_port   = htons(port);
+            socket_t s        = try_connect(
+                AF_INET6, SOCK_STREAM, IPPROTO_TCP, (const sockaddr*)(&addr6),
+                (socklen_t)sizeof(addr6)
+            );
+            if (s < 0) {
+                err_out = "Falha ao conectar em " + host_s + ":" + port_s + ": "
+                          + std::strerror(last_err);
+            }
+            return s;
+        }
+
+        addrinfo hints{};
+        hints.ai_family   = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+
+        addrinfo* res = nullptr;
+        int rc = ::getaddrinfo(host_s.c_str(), port_s.c_str(), &hints, &res);
+        if (rc != 0 || !res) {
+            err_out = "Falha ao resolver endereco '" + host_s
+                      + "': " + ::gai_strerror(rc);
+            return -1;
+        }
+
+        socket_t s = -1;
+        for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
+            s = try_connect(
+                p->ai_family, p->ai_socktype, p->ai_protocol, p->ai_addr,
+                p->ai_addrlen
+            );
+            if (s >= 0) break;
         }
         ::freeaddrinfo(res);
 
