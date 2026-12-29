@@ -1,5 +1,6 @@
 #include "net_socket.hpp"
 
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -7,6 +8,25 @@
 
 namespace erim::net
 {
+    namespace
+    {
+        std::atomic<HostnameResolverFn> g_hostname_resolver{nullptr};
+    }  // namespace
+
+    bool is_ip_literal(std::string_view host) noexcept {
+        if (host.empty() || host.size() >= INET6_ADDRSTRLEN) return false;
+        char buf[INET6_ADDRSTRLEN]{};
+        std::memcpy(buf, host.data(), host.size());
+        buf[host.size()] = '\0';
+        in_addr a4{};
+        if (::inet_pton(AF_INET, buf, &a4) == 1) return true;
+        in6_addr a6{};
+        return ::inet_pton(AF_INET6, buf, &a6) == 1;
+    }
+
+    void set_hostname_resolver(HostnameResolverFn fn) noexcept {
+        g_hostname_resolver.store(fn, std::memory_order_release);
+    }
     bool init_network() {
         std::signal(SIGPIPE, SIG_IGN);
         return true;
@@ -169,27 +189,46 @@ namespace erim::net
             return s;
         }
 
-        addrinfo hints{};
-        hints.ai_family   = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-
-        addrinfo* res = nullptr;
-        int rc = ::getaddrinfo(host_s.c_str(), port_s.c_str(), &hints, &res);
-        if (rc != 0 || !res) {
+        HostnameResolverFn resolver =
+            g_hostname_resolver.load(std::memory_order_acquire);
+        if (!resolver) {
             err_out = "Falha ao resolver endereco '" + host_s
-                      + "': " + ::gai_strerror(rc);
+                      + "' (use IP literal ou carregue o driver dns.dll)";
+            return -1;
+        }
+
+        uint8_t resolved_addr[16]{};
+        bool is_ipv6 = false;
+        char rerr[160]{};
+        if (!resolver(
+                host, port, timeout_ms, resolved_addr, is_ipv6, rerr,
+                sizeof(rerr)
+            )) {
+            err_out = (rerr[0] != '\0')
+                          ? std::string(rerr)
+                          : ("Falha ao resolver endereco '" + host_s + "'");
             return -1;
         }
 
         socket_t s = -1;
-        for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
-            s = try_connect(
-                p->ai_family, p->ai_socktype, p->ai_protocol, p->ai_addr,
-                p->ai_addrlen
+        if (is_ipv6) {
+            std::memcpy(&addr6.sin6_addr, resolved_addr, 16u);
+            addr6.sin6_family = AF_INET6;
+            addr6.sin6_port   = htons(port);
+            s                 = try_connect(
+                AF_INET6, SOCK_STREAM, IPPROTO_TCP, (const sockaddr*)(&addr6),
+                (socklen_t)sizeof(addr6)
             );
-            if (s >= 0) break;
         }
-        ::freeaddrinfo(res);
+        else {
+            std::memcpy(&addr4.sin_addr, resolved_addr, 4u);
+            addr4.sin_family = AF_INET;
+            addr4.sin_port   = htons(port);
+            s                = try_connect(
+                AF_INET, SOCK_STREAM, IPPROTO_TCP, (const sockaddr*)(&addr4),
+                (socklen_t)sizeof(addr4)
+            );
+        }
 
         if (s < 0) {
             err_out = "Falha ao conectar em " + host_s + ":" + port_s + ": "

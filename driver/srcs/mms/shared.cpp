@@ -18,6 +18,7 @@
 
 #include "ber.hpp"
 #include "device_plugin.hpp"
+#include "dns_driver.hpp"
 #include "lockfree_primitives.hpp"
 #include "mms_driver.hpp"
 #include "mms_pdu.hpp"
@@ -49,6 +50,9 @@ namespace
     void* const* g_self_cbs{nullptr};
     uint8_t g_cb_accept_loop{0u};
     uint8_t g_cb_reader_loop{0u};
+    std::atomic<uint8_t> g_dns_resolve_idx{0u};
+
+    enum class DnsSessTag : uint8_t { Dns = 0u };
 
     std::string trim_sv(std::string_view sv) {
         while (!sv.empty()
@@ -618,7 +622,14 @@ namespace
             m_connecting.store(true, std::memory_order_release);
 
             std::string err;
-            const std::string dst_ip = normalize_ip(m_pair.config_ep.host);
+            const std::string raw_dst = normalize_ip(m_pair.config_ep.host);
+            std::string dst_ip        = raw_dst;
+            if (!erim::net::is_ip_literal(dst_ip)) {
+                if (!try_resolve_via_dns(raw_dst, dst_ip)) {
+                    m_connecting.store(false, std::memory_order_release);
+                    return;
+                }
+            }
             const std::string src_ip = normalize_ip(m_pair.master_ep.host);
             erim::net::socket_t fd   = erim::net::connect_tcp_from_source(
                 dst_ip,
@@ -680,6 +691,12 @@ namespace
                 if (m_close_requested.load(std::memory_order_acquire)
                     && m_in_flight.load(std::memory_order_acquire) == 0u) {
                     force_close_now();
+                    return;
+                }
+                if (m_dns_state
+                    && m_dns_state->done.load(std::memory_order_acquire) != 0u
+                    && !m_close_requested.load(std::memory_order_acquire)) {
+                    connect();
                 }
                 return;
             }
@@ -823,8 +840,80 @@ namespace
         uint64_t m_last_attempt_us{0u};
 
         static constexpr size_t kPendingCap = 256u;
+        struct DnsQueryState {
+            erim::dns::DnsResolveResult res{};
+            std::atomic<uint32_t> done{0u};
+            char host_buf[erim::dns::kMaxHostLen + 1u]{};
+        };
+        DnsQueryState* m_dns_state{nullptr};
         std::vector<std::pair<PublishedSnap*, Unit>> m_queued_writes;
         std::array<std::atomic<uint32_t>, kPendingCap> m_pending_ids{};
+
+        // Non-blocking async DNS resolution via erim-dns (DnsLib + HostResolver).
+        // Returns true with out_ip populated when resolution succeeded;
+        // returns false when dns.dll is unavailable, query failed, or still in flight.
+        bool try_resolve_via_dns(const std::string& host, std::string& out_ip) {
+            const uint8_t dns_idx =
+                g_dns_resolve_idx.load(std::memory_order_acquire);
+            if (dns_idx == 0u || host.empty()
+                || host.size() > erim::dns::kMaxHostLen) {
+                return false;
+            }
+
+            if (m_dns_state) {
+                if (m_dns_state->done.load(std::memory_order_acquire) == 0u) {
+                    return false;
+                }
+                const bool same_host = (host == m_dns_state->host_buf);
+                const bool ok = (m_dns_state->res.status == 200u)
+                                && (m_dns_state->res.addr_str[0] != '\0');
+                std::string resolved;
+                if (same_host && ok) resolved = m_dns_state->res.addr_str;
+                delete m_dns_state;
+                m_dns_state = nullptr;
+                if (same_host) {
+                    if (!resolved.empty()) {
+                        out_ip = std::move(resolved);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            auto* st = new (std::nothrow) DnsQueryState{};
+            if (!st) return false;
+            std::memcpy(st->host_buf, host.data(), host.size());
+            st->host_buf[host.size()] = '\0';
+
+            erim::dns::DnsLib dns_lib{};
+            dns_lib.resolve.idx = dns_idx;
+            erim::dns::DnsResolveReq req{};
+            req.host        = st->host_buf;
+            req.out         = &st->res;
+            req.out_done    = &st->done;
+            req.host_len    = (uint32_t)host.size();
+            req.prefer_ipv6 = 0u;
+
+            if (!erim::Routine<erim::unified::IO_POOL>()
+                     .connect<DnsSessTag::Dns>("dns://")
+                     .call<DnsSessTag::Dns>(dns_lib.resolve, req)
+                     .deliver()) {
+                delete st;
+                return false;
+            }
+
+            // Fast-path: if dns.dll satisfied cache/literal inline before return
+            if (st->done.load(std::memory_order_acquire) != 0u) {
+                const bool ok = (st->res.status == 200u)
+                                && (st->res.addr_str[0] != '\0');
+                if (ok) out_ip = st->res.addr_str;
+                delete st;
+                return ok;
+            }
+
+            m_dns_state = st;
+            return false;
+        }
 
         bool insert_pending_id(uint32_t inv) noexcept {
             const size_t start = inv & (kPendingCap - 1u);
@@ -877,6 +966,11 @@ namespace
 
             if (connected && has_owner_key)
                 mms_submit_write(owner_key, connected, false);
+            if (m_dns_state
+                && m_dns_state->done.load(std::memory_order_acquire) != 0u) {
+                delete m_dns_state;
+                m_dns_state = nullptr;
+            }
         }
     };
 
@@ -973,6 +1067,15 @@ namespace
         if (r->resolve(self)) {
             g_cb_accept_loop = self.accept_loop.idx;
             g_cb_reader_loop = self.reader_loop.idx;
+        }
+        erim::dns::DnsLib dns_lib{};
+        if (r->resolve(dns_lib) && dns_lib.resolve.idx != 0u) {
+            g_dns_resolve_idx.store(
+                dns_lib.resolve.idx, std::memory_order_release
+            );
+        }
+        else {
+            g_dns_resolve_idx.store(0u, std::memory_order_release);
         }
         return true;
     }

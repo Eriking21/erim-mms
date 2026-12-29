@@ -1,6 +1,11 @@
 erim_configure_driver(${erim_target_name})
 add_library(erim::mms_driver ALIAS ${erim_target_name})
 target_link_libraries(${erim_target_name} PRIVATE erim_mms_core)
+if(EXISTS "${PROJECT_SOURCE_DIR}/../erim-dns/driver/includes/dns_driver.hpp")
+    target_include_directories(${erim_target_name} PRIVATE
+        "${PROJECT_SOURCE_DIR}/../erim-dns/driver/includes"
+    )
+endif()
 if(WIN32)
     target_sources(${erim_target_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/srcs/mms/mms.def")
     target_compile_definitions(${erim_target_name} PRIVATE

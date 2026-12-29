@@ -9,6 +9,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -62,6 +64,71 @@ namespace erim::mms
             }
             return lines;
         }
+        bool cli_resolve_hostname(
+            std::string_view host,
+            uint16_t port,
+            int /*timeout_ms*/,
+            uint8_t out_addr[16],
+            bool& out_is_ipv6,
+            char* err_buf,
+            size_t err_cap
+        ) noexcept {
+            if (host.empty() || host.size() > 253u) {
+                if (err_buf && err_cap > 0u) {
+                    std::snprintf(err_buf, err_cap, "Hostname invalido");
+                }
+                return false;
+            }
+            char host_z[256]{};
+            std::memcpy(host_z, host.data(), host.size());
+            host_z[host.size()] = '\0';
+            char port_z[16]{};
+            std::snprintf(port_z, sizeof(port_z), "%u", (unsigned)port);
+
+            addrinfo hints{};
+            hints.ai_family   = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            hints.ai_protocol = IPPROTO_TCP;
+
+            addrinfo* res = nullptr;
+            const int rc  = ::getaddrinfo(host_z, port_z, &hints, &res);
+            if (rc != 0 || !res) {
+                if (err_buf && err_cap > 0u) {
+                    std::snprintf(
+                        err_buf, err_cap,
+                        "Falha ao resolver endereco '%s' (code %d)", host_z, rc
+                    );
+                }
+                return false;
+            }
+
+            bool found = false;
+            for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
+                if (p->ai_family == AF_INET && p->ai_addrlen >= sizeof(sockaddr_in)) {
+                    const auto* a4 = (const sockaddr_in*)(p->ai_addr);
+                    std::memset(out_addr, 0, 16u);
+                    std::memcpy(out_addr, &a4->sin_addr, 4u);
+                    out_is_ipv6 = false;
+                    found       = true;
+                    break;
+                }
+                if (p->ai_family == AF_INET6 && p->ai_addrlen >= sizeof(sockaddr_in6)) {
+                    const auto* a6 = (const sockaddr_in6*)(p->ai_addr);
+                    std::memcpy(out_addr, &a6->sin6_addr, 16u);
+                    out_is_ipv6 = true;
+                    found       = true;
+                    break;
+                }
+            }
+            ::freeaddrinfo(res);
+            if (!found && err_buf && err_cap > 0u) {
+                std::snprintf(
+                    err_buf, err_cap,
+                    "Nenhum endereco IPv4/IPv6 encontrado para '%s'", host_z
+                );
+            }
+            return found;
+        }
     } // namespace
 
     bool run_client_daemon(
@@ -73,6 +140,7 @@ namespace erim::mms
             err_out = "Falha ao inicializar rede";
             return false;
         }
+        erim::net::set_hostname_resolver(&cli_resolve_hostname);
 
         std::error_code ec;
         std::filesystem::path work_dir(cfg.dir);

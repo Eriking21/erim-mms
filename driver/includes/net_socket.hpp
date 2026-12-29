@@ -25,7 +25,24 @@ namespace erim::net
         socket_t listen_fd, std::string& peer_ip, uint16_t& peer_port
     );
 
-    // Supports IPv4, IPv6, and hostnames via getaddrinfo
+    // Returns true if host is a numeric IPv4 or IPv6 literal (zero DNS, zero alloc)
+    bool is_ip_literal(std::string_view host) noexcept;
+
+    // Optional hostname resolver hook for non-literal hostnames.
+    // Driver builds resolve hostnames asynchronously via erim-dns (DnsLib + HostResolver);
+    // CLI builds may install a local resolver fallback.
+    using HostnameResolverFn = bool (*)(
+        std::string_view host,
+        uint16_t port,
+        int timeout_ms,
+        uint8_t out_addr[16],
+        bool& out_is_ipv6,
+        char* err_buf,
+        size_t err_cap
+    ) noexcept;
+    void set_hostname_resolver(HostnameResolverFn fn) noexcept;
+
+    // Supports IPv4/IPv6 literals inline via inet_pton, and hostnames via optional resolver hook
     socket_t connect_tcp(
         std::string_view host,
         uint16_t port,
