@@ -6,6 +6,15 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/../erim-dns/driver/includes/dns_driver.hpp")
         "${PROJECT_SOURCE_DIR}/../erim-dns/driver/includes"
     )
 endif()
+# Optional header-only erim-tls integration (0 link dependency on tls.dll)
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../../erim-tls/driver/includes/tls_driver.hpp")
+    target_include_directories(${erim_target_name} PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../../../../erim-tls/driver/includes"
+    )
+    target_compile_definitions(${erim_target_name} PRIVATE
+        ERIM_MMS_HAS_TLS_DRIVER=1
+    )
+endif()
 if(WIN32)
     target_sources(${erim_target_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/srcs/mms/mms.def")
     target_compile_definitions(${erim_target_name} PRIVATE

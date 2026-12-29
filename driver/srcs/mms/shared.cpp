@@ -22,6 +22,7 @@
 #include "lockfree_primitives.hpp"
 #include "mms_driver.hpp"
 #include "mms_pdu.hpp"
+#include "mms_tls_bridge.hpp"
 #include "mms_transport.hpp"
 #include "net_socket.hpp"
 
@@ -51,6 +52,7 @@ namespace
     uint8_t g_cb_accept_loop{0u};
     uint8_t g_cb_reader_loop{0u};
     std::atomic<uint8_t> g_dns_resolve_idx{0u};
+    erim::mms::MmsTlsBindings g_tls_bindings{};
 
     enum class DnsSessTag : uint8_t { Dns = 0u };
 
@@ -110,20 +112,28 @@ namespace
 
     struct MmsPairParams {
         bool is_server{false};
+        bool use_tls{false};
         Endpoint config_ep{"127.0.0.1", 102u};
         Endpoint master_ep{"127.0.0.1", 6500u};
     };
 
     // Accepts:
     //   "mms-server://127.0.0.1:102,127.0.0.1:6500"
+    //   "mms-tls://127.0.0.1:3782,127.0.0.1:6500"
     //   "mms://127.0.0.1:102,127.0.0.1:6500"
     //   "127.0.0.1:102,127.0.0.1:6500"
     bool parse_pair_url(std::string_view raw, MmsPairParams& out) {
         if (const size_t sep = raw.find("://"); sep != std::string_view::npos) {
             const std::string_view proto = raw.substr(0u, sep);
-            out.is_server = (proto == "mms-server" || proto == "mms-config");
-            raw           = raw.substr(sep + 3u);
+            if (!erim::mms::parse_mms_tls_scheme(
+                    proto, out.is_server, out.use_tls
+                )) {
+                out.is_server = (proto == "mms-server" || proto == "mms-config");
+                out.use_tls   = false;
+            }
+            raw = raw.substr(sep + 3u);
         }
+        if (out.use_tls) out.config_ep.port = erim::mms::kMmsDefaultTlsPort;
         const std::string s = trim_sv(raw);
         if (s.empty()) return true;
         const size_t comma = s.find(',');
@@ -309,6 +319,9 @@ namespace
 
         void connect() {
             if (m_running.load(std::memory_order_acquire)) return;
+            // Fail-closed: IEC 62351-3 server requires tls.dll async accept
+            // transport; never downgrade to a plaintext listener.
+            if (m_pair.use_tls) return;
 
             std::string err;
             const std::string norm_h = normalize_ip(m_pair.config_ep.host);
@@ -620,6 +633,18 @@ namespace
             m_last_attempt_us = now_us;
 
             m_connecting.store(true, std::memory_order_release);
+
+            if (m_pair.use_tls) {
+                // Fail-closed: never downgrade IEC 62351-3 (mms-tls://) to
+                // plaintext TCP when tls.dll is absent or async TLS transport
+                // is not active on this synchronous MmsConnection path.
+                const auto backend = erim::mms::select_mms_tls_backend(
+                    true, g_tls_bindings, false
+                );
+                (void)backend;
+                m_connecting.store(false, std::memory_order_release);
+                return;
+            }
 
             std::string err;
             const std::string raw_dst = normalize_ip(m_pair.config_ep.host);
@@ -1062,6 +1087,7 @@ namespace
     }
 
     bool bind_mms_imports(const erim::hotlib::HostResolver* r) noexcept {
+        (void)erim::mms::bind_mms_tls_imports(r, g_tls_bindings);
         if (!r) return true;
         MmsLib self{};
         if (r->resolve(self)) {
