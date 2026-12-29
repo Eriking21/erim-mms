@@ -2500,11 +2500,79 @@ namespace erim::mms
     size_t
     MmsServerDevice::expose_from_vmd(VmdStore& vmd, uint32_t& next_snap_uid) {
         (void)next_snap_uid;
+
+        constexpr uint32_t kResolveSlots =
+            erim::pool::step_slots_v<
+                erim::snapshot::SnapResolveOrCreateReq>;  // erim:allow-check (dynamic MMS IED leaf)
+        constexpr uint32_t kStep1Idx = 2u;
+        constexpr uint32_t kStep2Idx = kStep1Idx + kResolveSlots;
+        constexpr uint32_t kNoopIdx  = kStep2Idx + 1u;
+        constexpr size_t kTotalSlots = kNoopIdx + 1u;
+
+        struct alignas(64) ExposeLeafJob {
+            // Offset 0: Routine<kTotalSlots, kStep1Idx, 1u>
+            //   [0]              = cleanup (CleanKind::CustomPtr -> &cleanup)
+            //   [1]              = SessionSlot { kExposeCallbacks, this }
+            //   [2..kStep2Idx-1] = Step 1: SnapResolveOrCreate (SNAPSHOT_POOL)
+            //   [kStep2Idx]      = Step 2: DeviceCall continuation (IO_POOL)
+            //   [kNoopIdx]       = Noop terminator (idx = kNoopIdx -> cleanup)
+            erim::pool::Ticket::Routine<kTotalSlots, kStep1Idx, 1u> routine{};
+
+            std::string path{};
+            VarType type{VarType::Null};
+            uint32_t report_buf_ms{50u};
+            uint32_t resolved_uid{0u};
+            Snap* resolved_snap{nullptr};
+            ErimStr s_val{};
+            ErimBytes oct_val{};
+
+            static void cleanup(void* raw) noexcept {
+                delete (ExposeLeafJob*)raw;
+            }
+
+            static uint32_t on_resolved(
+                VirtualDevice* dev, erim::pool::Ticket* tk
+            ) noexcept {
+                auto* self = (MmsServerDevice*)dev;
+                auto* job  = (ExposeLeafJob*)tk->value.ptr;
+                if (self && job && job->resolved_snap) {
+                    if (job->type == VarType::OctetString
+                        && job->oct_val.ptr) {
+                        publish_bytes_snap(
+                            job->resolved_snap, Snap::Output,
+                            job->oct_val.ptr, job->oct_val.count()
+                        );
+                    }
+                    else if (job->s_val.ptr) {
+                        publish_string_snap(
+                            job->resolved_snap, Snap::Output,
+                            to_sv(job->s_val)
+                        );
+                    }
+                    (void)self->expose_snap(
+                        job->path, job->resolved_snap, job->report_buf_ms
+                    );
+                }
+                return 1u;
+            }
+        };
+
+        using StepCbFn =
+            uint32_t (*)(VirtualDevice*, erim::pool::Ticket*) noexcept;
+        auto fn_ptr = [](StepCbFn fn) noexcept -> void* {
+            union {
+                StepCbFn f;
+                void* p;
+            } u{fn};
+            return u.p;
+        };
+        static void* const kExposeCallbacks[2] = {
+            nullptr, fn_ptr(&ExposeLeafJob::on_resolved)
+        };
+
         auto leaves  = vmd.snapshot_all_leaves();
         size_t count = 0;
-        for (const auto& leaf : leaves) {
-            uint32_t k1    = 0;
-            uint16_t k2    = 0;
+        for (auto& leaf : leaves) {
             Unified_t init = Unified_t::zero();
             switch (leaf.type) {
                 case VarType::Bool:
@@ -2543,48 +2611,76 @@ namespace erim::mms
                 default:
                     break;
             }
-            uint32_t es_uid = 0u;
-            Snap* s = nullptr;
-            {
-                erim::snapshot::SnapResolveOrCreateReq rreq{};  // erim:allow-check (dynamic MMS IED leaf)
-                (void)k1;
-                (void)k2;
-                rreq.name        = leaf.path.c_str();
-                rreq.snap_uid    = 0u;
-                rreq.device_uid  = device_uid;
-                rreq.type        = var_type_to_type_code(leaf.type);
-                rreq.initial_val = init;
-                std::atomic<uint32_t> rdone{0u};
-                rreq.out_uid    = &es_uid;
-                rreq.out_snap   = &s;
-                rreq.out_done   = &rdone;
-                erim::Routine<erim::pool::SNAPSHOT_POOL>()
-                    .service<
-                        erim::pool::ServiceId::Snapshot,
-                        erim::pool::SnapTask::SnapResolveOrCreate>(rreq)  // erim:allow-check (dynamic MMS IED leaf)
-                    .deliver();
-                while (rdone.load(std::memory_order_acquire) == 0u) {
-                    erim::pool::runtime().hooks.pool_slot_wait(
-                        (erim::pool::Ticket*)&rdone, 0u
-                    );
-                }
-            }
-            if (!s) continue;
-            if (leaf.type == VarType::OctetString && leaf.value.oct_val.ptr) {
-                publish_bytes_snap(
-                    s, Snap::Output, leaf.value.oct_val.ptr,
-                    leaf.value.oct_val.count()
-                );
-            }
-            else if (leaf.value.s_val.ptr) {
-                publish_string_snap(s, Snap::Output, to_sv(leaf.value.s_val));
-            }
-            if (expose_snap(
-                    leaf.path, s,
-                    leaf.report_buf_ms > 0 ? leaf.report_buf_ms : 50u
-                )) {
-                ++count;
-            }
+
+            auto* job = new (std::nothrow) ExposeLeafJob{};
+            if (!job) continue;
+
+            job->path = std::move(leaf.path);
+            job->type = leaf.type;
+            job->report_buf_ms =
+                leaf.report_buf_ms > 0 ? leaf.report_buf_ms : 50u;
+            job->s_val   = std::move(leaf.value.s_val);
+            job->oct_val = std::move(leaf.value.oct_val);
+
+            // [0] Cleanup ticket (CustomPtr -> delete ExposeLeafJob)
+            job->routine[0] = erim::pool::Ticket{
+                .head  = erim::pool::Ticket::Head::make(ServiceId::Noop),
+                .idx   = 0u,
+                .clean = &ExposeLeafJob::cleanup
+            };
+
+            // [1] SessionSlot
+            auto* sess      = (erim::pool::SessionSlot*)(&job->routine[1]);
+            sess->dev       = this;
+            sess->callbacks = kExposeCallbacks;
+
+            // Step 1: SnapResolveOrCreate on SNAPSHOT_POOL
+            erim::snapshot::SnapResolveOrCreateReq rreq{};  // erim:allow-check (dynamic MMS IED leaf)
+            rreq.name        = job->path.c_str();
+            rreq.snap_uid    = 0u;
+            rreq.device_uid  = device_uid;
+            rreq.type        = var_type_to_type_code(job->type);
+            rreq.initial_val = init;
+            rreq.out_uid     = &job->resolved_uid;
+            rreq.out_snap    = &job->resolved_snap;
+            rreq.out_done    = nullptr;
+
+            constexpr uint32_t kStep1AbortJump = kNoopIdx - kStep1Idx;
+            job->routine[kStep1Idx]            = erim::pool::Ticket{
+                           .head = erim::pool::Ticket::Head::make(
+                    erim::pool::ServiceId::Snapshot,
+                    erim::pool::SnapTask::SnapResolveOrCreate,  // erim:allow-check (dynamic MMS IED leaf)
+                    erim::pool::SNAPSHOT_POOL,
+                    0u
+                ),
+                           .idx   = (kStep1AbortJump & 0xFFu) << 8u,
+                           .value = erim::pool::Unified_t::from_u32((uint32_t)sizeof(rreq))
+            };
+            std::memcpy(&job->routine[kStep1Idx + 1u], &rreq, sizeof(rreq));
+
+            // Step 2: Publish string/bytes + expose_snap on IO_POOL
+            job->routine[kStep2Idx] = erim::pool::Ticket{
+                .head = erim::pool::Ticket::Head::make(
+                    erim::pool::ServiceId::DeviceCall,
+                    erim::pool::DeviceTask::Call,
+                    erim::pool::IO_POOL,
+                    1u
+                ),
+                .idx   = (1u << 8u) | ((kStep2Idx - 1u) & 0xFFu),
+                .value = erim::pool::Unified_t::from_ptr((void*)job)
+            };
+
+            // [kNoopIdx] Final Noop terminator -> triggers [0].clean(job)
+            job->routine[kNoopIdx] = erim::pool::Ticket{
+                .head = erim::pool::Ticket::Head::make(
+                    ServiceId::Noop, 0u, erim::pool::IO_POOL
+                ),
+                .idx   = kNoopIdx,
+                .value = erim::pool::Unified_t::zero()
+            };
+
+            job->routine.store(erim::pool::SNAPSHOT_POOL);
+            ++count;
         }
         return count;
     }
