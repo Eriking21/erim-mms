@@ -984,16 +984,16 @@ namespace
     [[nodiscard]] inline const ArgT& ticket_arg(const Ticket* tk) noexcept {
         static_assert(std::is_trivially_copyable_v<ArgT>);
         static_assert(alignof(ArgT) <= 16u);
-        const uint8_t* raw = reinterpret_cast<const uint8_t*>(tk);
+        const uint8_t* raw = (const uint8_t*)tk;
         constexpr size_t kOff =
             (sizeof(ArgT) <= 8u && alignof(ArgT) <= 8u) ? 8u : 16u;
-        return *reinterpret_cast<const ArgT*>(raw + kOff);
+        return *(const ArgT*)(raw + kOff);
     }
 
     static uint32_t mms_start(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? reinterpret_cast<VirtualDevice*>(snaps.dev->pull<uintptr_t>())
+                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_start(raw);
@@ -1002,7 +1002,7 @@ namespace
     static uint32_t mms_stop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? reinterpret_cast<VirtualDevice*>(snaps.dev->pull<uintptr_t>())
+                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_stop(raw);
@@ -1012,7 +1012,7 @@ namespace
     mms_peer_close(erim::mms::MmsSnaps& snaps, Ticket* tk) noexcept {
         auto* raw =
             snaps.dev
-                ? reinterpret_cast<VirtualDevice*>(snaps.dev->pull<uintptr_t>())
+                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<MmsPeerCloseReq>::Success;
         return (uint32_t)op_peer_close(raw, ticket_arg<MmsPeerCloseReq>(tk));
@@ -1022,7 +1022,7 @@ namespace
     mms_pending_count(erim::mms::MmsSnaps& snaps, Ticket* tk) noexcept {
         auto* raw =
             snaps.dev
-                ? reinterpret_cast<VirtualDevice*>(snaps.dev->pull<uintptr_t>())
+                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<MmsPendingReq>::Success;
         return (uint32_t)op_pending_count(raw, ticket_arg<MmsPendingReq>(tk));
@@ -1032,7 +1032,7 @@ namespace
     mms_accept_loop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? reinterpret_cast<VirtualDevice*>(snaps.dev->pull<uintptr_t>())
+                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_accept_loop(raw);
@@ -1042,7 +1042,7 @@ namespace
     mms_reader_loop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? reinterpret_cast<VirtualDevice*>(snaps.dev->pull<uintptr_t>())
+                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_reader_loop(raw);

@@ -1,5 +1,11 @@
 #include "tls_transport.hpp"
 
+#include <windows.h>
+#include <wincrypt.h>
+#include <ncrypt.h>
+#include <schannel.h>
+#include <security.h>
+
 #include <algorithm>
 #include <cstring>
 #include <sstream>
@@ -7,6 +13,14 @@
 
 namespace erim::tls
 {
+    struct TlsNativeContext {
+        NCRYPT_PROV_HANDLE h_prov{0};
+        NCRYPT_KEY_HANDLE h_key{0};
+        PCCERT_CONTEXT cert{nullptr};
+        CredHandle cred{};
+        bool cred_valid{false};
+    };
+
     struct TlsNativeConn {
         TlsNativeContext* server_ctx{nullptr};
         CredHandle client_cred{};
