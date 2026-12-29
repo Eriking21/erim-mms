@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ber.hpp"
-#include "snapshot.hxx"
+#include "unified.hxx"
 #include "lockfree_primitives.hpp"
 #include "mms_client.hpp"
 #include "mms_pdu.hpp"
@@ -30,9 +30,9 @@ namespace erim::mms
     erim::snapshot::TypeCode var_type_to_type_code(VarType t) noexcept;
     VarType type_code_to_var_type(erim::snapshot::TypeCode tc) noexcept;
 
-    // ── Codec directo BER <-> Unified_t / Snap (zero nlohmann::json) ──────────
+    // ── Codec directo BER <-> Unit / Snap (zero nlohmann::json) ──────────
     void encode_unified_to_ber(
-        VarType vt, erim::snapshot::Unified_t val, std::vector<uint8_t>& ber_out
+        VarType vt, erim::unified::Unit val, std::vector<uint8_t>& ber_out
     );
 
     void encode_snap_to_ber(
@@ -116,8 +116,8 @@ namespace erim::mms
         void disconnect();
         void pull(erim::snapshot::SelfEntry* entry);
         void
-        push(erim::snapshot::SelfEntry* entry, erim::snapshot::Unified_t in);
-        void push(erim::snapshot::SubEntry* sub, erim::snapshot::Unified_t out);
+        push(erim::snapshot::SelfEntry* entry, erim::unified::Unit in);
+        void push(erim::snapshot::SubEntry* sub, erim::unified::Unit out);
         void sync();
 
         // ── Métodos próprios de protocolo MMS (sobre a mesma associação TCP/TLS)
@@ -225,7 +225,7 @@ namespace erim::mms
         // Filas acumuladas durante poll() e drenadas em batch no sync()
         std::vector<erim::snapshot::SelfEntry*> m_queued_reads;
         std::vector<
-            std::pair<erim::snapshot::SelfEntry*, erim::snapshot::Unified_t>>
+            std::pair<erim::snapshot::SelfEntry*, erim::unified::Unit>>
             m_queued_writes;
 
         // Cache pré-codificada de ReadRequest (0 alocações por poll no caminho quente!)
@@ -291,35 +291,35 @@ namespace erim::mms
         struct AsyncFileTransfer;
         static erim::pool::jump<1u> dl_open_send(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
         static erim::pool::jump<1u> dl_open_done(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
         static erim::pool::jump<1u> dl_read_send(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
         static erim::pool::jump<1u> dl_read_write(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
         static erim::pool::jump<1u> dl_close_send(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
         static erim::pool::jump<1u> ul_read_chunk(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
         static erim::pool::jump<1u> ul_send_chunk(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
         static erim::pool::jump<1u> ul_chunk_ack(
             erim::snapshot::VirtualDevice* dev,
-            const erim::snapshot::Unified_t (&args)[1]
+            const erim::unified::Unit (&args)[1]
         ) noexcept;
     };
 
@@ -364,8 +364,8 @@ namespace erim::mms
         void disconnect();
         void pull(erim::snapshot::SelfEntry* entry);
         void
-        push(erim::snapshot::SelfEntry* entry, erim::snapshot::Unified_t in);
-        void push(erim::snapshot::SubEntry* sub, erim::snapshot::Unified_t out);
+        push(erim::snapshot::SelfEntry* entry, erim::unified::Unit in);
+        void push(erim::snapshot::SubEntry* sub, erim::unified::Unit out);
         void sync();
 
        private:

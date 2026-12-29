@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ber.hpp"
-#include "snapshot.hxx"
+#include "unified.hxx"
 #include "lockfree_primitives.hpp"
 
 #include <atomic>

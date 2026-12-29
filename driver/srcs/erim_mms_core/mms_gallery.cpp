@@ -175,7 +175,7 @@ namespace erim::mms
                     erim::TrivialVarlen<const uint8_t, erim::pool::TicketHead>>) {
                 req.val.ptr = (void*)v.ptr;
             } else {
-                req.val = Unified_t{v};
+                req.val = Unit{v};
             }
             req.token_ptr  = token_ptr;
             req.out_status = nullptr;
@@ -187,7 +187,7 @@ namespace erim::mms
                 .deliver();
         }
 
-        inline bool mms_write_snap_u(const Snap* snap, Unified_t u) noexcept {
+        inline bool mms_write_snap_u(const Snap* snap, Unit u) noexcept {
             return mms_submit_write(nullptr, snap, u);
         }
 
@@ -200,7 +200,7 @@ namespace erim::mms
                 out.insert(out.end(), err_tlv, err_tlv + 3);
                 return;
             }
-            const Unified_t val = snap->pull();
+            const Unit val = snap->pull();
             switch (snap->type.raw()) {
                 case TypeCode::VAR_F64().raw(): {
                     uint64_t bits = 0u;
@@ -278,20 +278,20 @@ namespace erim::mms
                     double dv = 0.0;
                     if (tag != 7 || !decode_float_mms_raw(p, n, dv))
                         return false;
-                    return mms_write_snap_u(snap, Unified_t::from_f64(dv));
+                    return mms_write_snap_u(snap, Unit::from_f64(dv));
                 }
                 case TypeCode::VAR_F32().raw(): {
                     double dv = 0.0;
                     if (tag != 7 || !decode_float_mms_raw(p, n, dv))
                         return false;
                     return mms_write_snap_u(
-                        snap, Unified_t::from_f32((float)dv)
+                        snap, Unit::from_f32((float)dv)
                     );
                 }
                 case TypeCode::VAR_BOOL().raw(): {
                     if (tag != 3 || n == 0) return false;
                     return mms_write_snap_u(
-                        snap, Unified_t::from_u8(p[0] != 0 ? 1u : 0u)
+                        snap, Unit::from_u8(p[0] != 0 ? 1u : 0u)
                     );
                 }
                 case TypeCode::VAR_I8().raw():
@@ -301,15 +301,15 @@ namespace erim::mms
                     int64_t iv = 0;
                     if ((tag != 5 && tag != 6) || !decode_i64_raw(p, n, iv))
                         return false;
-                    Unified_t u = Unified_t::zero();
+                    Unit u = Unit::zero();
                     if (snap->type == TypeCode::VAR_I8())
-                        u = Unified_t::from_i8((int8_t)iv);
+                        u = Unit::from_i8((int8_t)iv);
                     else if (snap->type == TypeCode::VAR_I16())
-                        u = Unified_t::from_i16((int16_t)iv);
+                        u = Unit::from_i16((int16_t)iv);
                     else if (snap->type == TypeCode::VAR_I32())
-                        u = Unified_t::from_i32((int32_t)iv);
+                        u = Unit::from_i32((int32_t)iv);
                     else
-                        u = Unified_t::from_i64(iv);
+                        u = Unit::from_i64(iv);
                     return mms_write_snap_u(snap, u);
                 }
                 case TypeCode::VAR_U8().raw():
@@ -319,15 +319,15 @@ namespace erim::mms
                     uint64_t uv = 0;
                     if ((tag != 6 && tag != 5) || !decode_u64_raw(p, n, uv))
                         return false;
-                    Unified_t u = Unified_t::zero();
+                    Unit u = Unit::zero();
                     if (snap->type == TypeCode::VAR_U8())
-                        u = Unified_t::from_u8((uint8_t)uv);
+                        u = Unit::from_u8((uint8_t)uv);
                     else if (snap->type == TypeCode::VAR_U16())
-                        u = Unified_t::from_u16((uint16_t)uv);
+                        u = Unit::from_u16((uint16_t)uv);
                     else if (snap->type == TypeCode::VAR_U32())
-                        u = Unified_t::from_u32((uint32_t)uv);
+                        u = Unit::from_u32((uint32_t)uv);
                     else
-                        u = Unified_t::from_u64(uv);
+                        u = Unit::from_u64(uv);
                     return mms_write_snap_u(snap, u);
                 }
                 case TypeCode::VEC_OCTET().raw():
@@ -575,9 +575,9 @@ namespace erim::mms
         }
     }
 
-    // ── Codec directo Unified_t / Snap <-> BER ────────────────────────────────
+    // ── Codec directo Unit / Snap <-> BER ────────────────────────────────
     void encode_unified_to_ber(
-        VarType vt, Unified_t val, std::vector<uint8_t>& out
+        VarType vt, Unit val, std::vector<uint8_t>& out
     ) {
         switch (vt) {
             case VarType::Bool:
@@ -688,7 +688,7 @@ namespace erim::mms
             append_null(ber_out, TagClass::Context, 0);
             return;
         }
-        const Unified_t val = snap->pull(pipe);
+        const Unit val = snap->pull(pipe);
         encode_unified_to_ber(type_code_to_var_type(snap->type), val, ber_out);
     }
 
@@ -701,7 +701,7 @@ namespace erim::mms
             case VarType::Bool: {
                 bool b = false;
                 if (dn.tag != 3 || !decode_bool(dn.value, b)) return false;
-                return mms_write_snap_u(snap, Unified_t::from_u8(b ? 1u : 0u));
+                return mms_write_snap_u(snap, Unit::from_u8(b ? 1u : 0u));
             }
             case VarType::Int8:
             case VarType::Int16:
@@ -710,15 +710,15 @@ namespace erim::mms
                 int64_t iv = 0;
                 if ((dn.tag != 5 && dn.tag != 6) || !decode_int64(dn.value, iv))
                     return false;
-                Unified_t u = Unified_t::zero();
+                Unit u = Unit::zero();
                 if (vt == VarType::Int8)
-                    u = Unified_t::from_i8((int8_t)iv);
+                    u = Unit::from_i8((int8_t)iv);
                 else if (vt == VarType::Int16)
-                    u = Unified_t::from_i16((int16_t)iv);
+                    u = Unit::from_i16((int16_t)iv);
                 else if (vt == VarType::Int32)
-                    u = Unified_t::from_i32((int32_t)iv);
+                    u = Unit::from_i32((int32_t)iv);
                 else
-                    u = Unified_t::from_i64(iv);
+                    u = Unit::from_i64(iv);
                 return mms_write_snap_u(snap, u);
             }
             case VarType::UInt8:
@@ -729,28 +729,28 @@ namespace erim::mms
                 if ((dn.tag != 6 && dn.tag != 5)
                     || !decode_uint64(dn.value, uv))
                     return false;
-                Unified_t u = Unified_t::zero();
+                Unit u = Unit::zero();
                 if (vt == VarType::UInt8)
-                    u = Unified_t::from_u8((uint8_t)uv);
+                    u = Unit::from_u8((uint8_t)uv);
                 else if (vt == VarType::UInt16)
-                    u = Unified_t::from_u16((uint16_t)uv);
+                    u = Unit::from_u16((uint16_t)uv);
                 else if (vt == VarType::UInt32)
-                    u = Unified_t::from_u32((uint32_t)uv);
+                    u = Unit::from_u32((uint32_t)uv);
                 else
-                    u = Unified_t::from_u64(uv);
+                    u = Unit::from_u64(uv);
                 return mms_write_snap_u(snap, u);
             }
             case VarType::Float32: {
                 double dv = 0.0;
                 if (dn.tag != 7 || !decode_float_mms(dn.value, dv))
                     return false;
-                return mms_write_snap_u(snap, Unified_t::from_f32((float)dv));
+                return mms_write_snap_u(snap, Unit::from_f32((float)dv));
             }
             case VarType::Float64: {
                 double dv = 0.0;
                 if (dn.tag != 7 || !decode_float_mms(dn.value, dv))
                     return false;
-                return mms_write_snap_u(snap, Unified_t::from_f64(dv));
+                return mms_write_snap_u(snap, Unit::from_f64(dv));
             }
             case VarType::BitString: {
                 std::vector<bool> bits;
@@ -1132,12 +1132,12 @@ namespace erim::mms
         m_queued_reads.push_back(entry);
     }
 
-    void MmsClientDevice::push(SelfEntry* entry, Unified_t in) {
+    void MmsClientDevice::push(SelfEntry* entry, Unit in) {
         if (!m_alive.load(std::memory_order_acquire)) return;
         m_queued_writes.push_back({entry, in});
     }
 
-    void MmsClientDevice::push(SubEntry*, Unified_t) {}
+    void MmsClientDevice::push(SubEntry*, Unit) {}
 
     void MmsClientDevice::sync() {
         if (!m_alive.load(std::memory_order_acquire) || !m_conn) {
@@ -1210,7 +1210,7 @@ namespace erim::mms
             m_queued_reads.clear();
         }
 
-        // 2. Batch WriteRequests (codificação directa Unified_t -> BER via Snap::type inline!)
+        // 2. Batch WriteRequests (codificação directa Unit -> BER via Snap::type inline!)
         for (size_t i = 0; i < m_queued_writes.size(); i += batch_cap) {
             const size_t end = std::min(i + batch_cap, m_queued_writes.size());
             std::vector<std::pair<std::string, std::vector<uint8_t>>> items;
@@ -1220,7 +1220,7 @@ namespace erim::mms
             items.reserve(end - i);
             for (size_t j = i; j < end; ++j) {
                 SelfEntry* e = m_queued_writes[j].first;
-                Unified_t v  = m_queued_writes[j].second;
+                Unit v  = m_queued_writes[j].second;
                 std::vector<uint8_t> ber;
                 encode_unified_to_ber(
                     type_code_to_var_type(e->snap->type), v, ber
@@ -1442,7 +1442,7 @@ namespace erim::mms
     ) {
         bytes_out = 0;
         if (progress_snap)
-            mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
+            mms_write_snap_u(progress_snap, Unit::from_u64(0u));
 
         const uint32_t inv_open =
             m_next_invoke.fetch_add(1, std::memory_order_relaxed);
@@ -1506,7 +1506,7 @@ namespace erim::mms
                 bytes_out += fd->value.size();
                 if (progress_snap)
                     mms_write_snap_u(
-                        progress_snap, Unified_t::from_u64(bytes_out)
+                        progress_snap, Unit::from_u64(bytes_out)
                     );
             }
             bool more = true;
@@ -1536,7 +1536,7 @@ namespace erim::mms
     ) {
         bytes_out = 0;
         if (progress_snap)
-            mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
+            mms_write_snap_u(progress_snap, Unit::from_u64(0u));
 
         std::ifstream fin(local_path, std::ios::binary | std::ios::ate);
         if (!fin) {
@@ -1575,7 +1575,7 @@ namespace erim::mms
             offset += to_read;
             bytes_out = offset;
             if (progress_snap)
-                mms_write_snap_u(progress_snap, Unified_t::from_u64(bytes_out));
+                mms_write_snap_u(progress_snap, Unit::from_u64(bytes_out));
         } while (offset < total_sz);
 
         return true;
@@ -1719,7 +1719,7 @@ namespace erim::mms
     //        [11]=dl_read_write,[12]=arg,[13]=Noop(suspend)
     //        [14]=dl_close_send,[15]=arg,[16]=Noop(idx=16 -> cleanup)
     erim::pool::jump<1u> MmsClientDevice::dl_open_send(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1737,7 +1737,7 @@ namespace erim::mms
     }
 
     erim::pool::jump<1u> MmsClientDevice::dl_open_done(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1785,7 +1785,7 @@ namespace erim::mms
     }
 
     erim::pool::jump<1u> MmsClientDevice::dl_read_send(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1805,7 +1805,7 @@ namespace erim::mms
     }
 
     erim::pool::jump<1u> MmsClientDevice::dl_read_write(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1831,7 +1831,7 @@ namespace erim::mms
             }
             if (st->progress_snap) {
                 mms_write_snap_u(
-                    st->progress_snap, Unified_t::from_u64(st->offset)
+                    st->progress_snap, Unit::from_u64(st->offset)
                 );
             }
         }
@@ -1853,7 +1853,7 @@ namespace erim::mms
     }
 
     erim::pool::jump<1u> MmsClientDevice::dl_close_send(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1885,7 +1885,7 @@ namespace erim::mms
             result->error.clear();
         }
         if (progress_snap)
-            mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
+            mms_write_snap_u(progress_snap, Unit::from_u64(0u));
 
         const uint32_t dev_idx = this->device_uid;
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire)
@@ -1926,7 +1926,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_open_send(dev, a);
                     return 2u;
                 }
@@ -1934,7 +1934,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_open_done(dev, a);
                     return 2u;
                 }
@@ -1942,7 +1942,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_read_send(dev, a);
                     return 2u;
                 }
@@ -1950,7 +1950,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_read_write(dev, a);
                     return 2u;
                 }
@@ -1958,7 +1958,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_close_send(dev, a);
                     return 2u;
                 }
@@ -1966,7 +1966,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_read_chunk(dev, a);
                     return 2u;
                 }
@@ -1974,7 +1974,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_send_chunk(dev, a);
                     return 2u;
                 }
@@ -1982,14 +1982,14 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_chunk_ack(dev, a);
                     return 2u;
                 }
             )
         };
 
-        const Unified_t st_arg = Unified_t::from_ptr(st);
+        const Unit st_arg = Unit::from_ptr(st);
         auto set_step          = [&](uint32_t pos, PoolNumber p, uint8_t cb_idx,
                             uint32_t noop_idx = 0u) noexcept {
             st->routine[pos] = Ticket{
@@ -2004,7 +2004,7 @@ namespace erim::mms
                          .head =
                     Ticket::Head::make(ServiceId::Noop, 0u, ROUTINE_POOL),
                          .idx   = noop_idx,
-                         .value = Unified_t::zero()
+                         .value = Unit::zero()
             };
         };
 
@@ -2032,7 +2032,7 @@ namespace erim::mms
     //        [5]=ul_send_chunk, [6]=arg, [7]=Noop(suspend)
     //        [8]=ul_chunk_ack,  [9]=arg, [10]=Noop(suspend / idx=10 -> cleanup)
     erim::pool::jump<1u> MmsClientDevice::ul_read_chunk(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -2057,7 +2057,7 @@ namespace erim::mms
     }
 
     erim::pool::jump<1u> MmsClientDevice::ul_send_chunk(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -2080,7 +2080,7 @@ namespace erim::mms
     }
 
     erim::pool::jump<1u> MmsClientDevice::ul_chunk_ack(
-        VirtualDevice* dev, const Unified_t (&args)[1]
+        VirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -2099,7 +2099,7 @@ namespace erim::mms
         }
         if (st->progress_snap) {
             mms_write_snap_u(
-                st->progress_snap, Unified_t::from_u64(st->offset)
+                st->progress_snap, Unit::from_u64(st->offset)
             );
         }
 
@@ -2128,7 +2128,7 @@ namespace erim::mms
             result->error.clear();
         }
         if (progress_snap)
-            mms_write_snap_u(progress_snap, Unified_t::from_u64(0u));
+            mms_write_snap_u(progress_snap, Unit::from_u64(0u));
 
         const uint32_t dev_idx = this->device_uid;
         if (dev_idx == UINT32_MAX || !m_alive.load(std::memory_order_acquire)
@@ -2186,7 +2186,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_read_chunk(dev, a);
                     return 2u;
                 }
@@ -2194,7 +2194,7 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_send_chunk(dev, a);
                     return 2u;
                 }
@@ -2202,14 +2202,14 @@ namespace erim::mms
             fn_ptr(
                 [](VirtualDevice* dev,
                    erim::pool::Ticket* tk) noexcept -> uint32_t {
-                    const Unified_t a[1]{tk->value};
+                    const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_chunk_ack(dev, a);
                     return 2u;
                 }
             )
         };
 
-        const Unified_t st_arg = Unified_t::from_ptr(st);
+        const Unit st_arg = Unit::from_ptr(st);
         auto set_step          = [&](uint32_t pos, PoolNumber p, uint8_t cb_idx,
                             uint32_t noop_idx = 0u) noexcept {
             st->routine[pos] = Ticket{
@@ -2224,7 +2224,7 @@ namespace erim::mms
                          .head =
                     Ticket::Head::make(ServiceId::Noop, 0u, ROUTINE_POOL),
                          .idx   = noop_idx,
-                         .value = Unified_t::zero()
+                         .value = Unit::zero()
             };
         };
 
@@ -2573,40 +2573,40 @@ namespace erim::mms
         auto leaves  = vmd.snapshot_all_leaves();
         size_t count = 0;
         for (auto& leaf : leaves) {
-            Unified_t init = Unified_t::zero();
+            Unit init = Unit::zero();
             switch (leaf.type) {
                 case VarType::Bool:
-                    init = Unified_t::from_u8(leaf.value.b_val ? 1u : 0u);
+                    init = Unit::from_u8(leaf.value.b_val ? 1u : 0u);
                     break;
                 case VarType::Int8:
-                    init = Unified_t::from_i8((int8_t)leaf.value.i_val);
+                    init = Unit::from_i8((int8_t)leaf.value.i_val);
                     break;
                 case VarType::Int16:
-                    init = Unified_t::from_i16((int16_t)leaf.value.i_val);
+                    init = Unit::from_i16((int16_t)leaf.value.i_val);
                     break;
                 case VarType::Int32:
-                    init = Unified_t::from_i32((int32_t)leaf.value.i_val);
+                    init = Unit::from_i32((int32_t)leaf.value.i_val);
                     break;
                 case VarType::Int64:
-                    init = Unified_t::from_i64(leaf.value.i_val);
+                    init = Unit::from_i64(leaf.value.i_val);
                     break;
                 case VarType::UInt8:
-                    init = Unified_t::from_u8((uint8_t)leaf.value.u_val);
+                    init = Unit::from_u8((uint8_t)leaf.value.u_val);
                     break;
                 case VarType::UInt16:
-                    init = Unified_t::from_u16((uint16_t)leaf.value.u_val);
+                    init = Unit::from_u16((uint16_t)leaf.value.u_val);
                     break;
                 case VarType::UInt32:
-                    init = Unified_t::from_u32((uint32_t)leaf.value.u_val);
+                    init = Unit::from_u32((uint32_t)leaf.value.u_val);
                     break;
                 case VarType::UInt64:
-                    init = Unified_t::from_u64(leaf.value.u_val);
+                    init = Unit::from_u64(leaf.value.u_val);
                     break;
                 case VarType::Float32:
-                    init = Unified_t::from_f32((float)leaf.value.f_val);
+                    init = Unit::from_f32((float)leaf.value.f_val);
                     break;
                 case VarType::Float64:
-                    init = Unified_t::from_f64(leaf.value.f_val);
+                    init = Unit::from_f64(leaf.value.f_val);
                     break;
                 default:
                     break;
@@ -2654,7 +2654,7 @@ namespace erim::mms
                     0u
                 ),
                            .idx   = (kStep1AbortJump & 0xFFu) << 8u,
-                           .value = erim::pool::Unified_t::from_u32((uint32_t)sizeof(rreq))
+                           .value = erim::unified::Unit::from_u32((uint32_t)sizeof(rreq))
             };
             std::memcpy(&job->routine[kStep1Idx + 1u], &rreq, sizeof(rreq));
 
@@ -2667,7 +2667,7 @@ namespace erim::mms
                     1u
                 ),
                 .idx   = (1u << 8u) | ((kStep2Idx - 1u) & 0xFFu),
-                .value = erim::pool::Unified_t::from_ptr((void*)job)
+                .value = erim::unified::Unit::from_ptr((void*)job)
             };
 
             // [kNoopIdx] Final Noop terminator -> triggers [0].clean(job)
@@ -2676,7 +2676,7 @@ namespace erim::mms
                     ServiceId::Noop, 0u, erim::pool::IO_POOL
                 ),
                 .idx   = kNoopIdx,
-                .value = erim::pool::Unified_t::zero()
+                .value = erim::unified::Unit::zero()
             };
 
             job->routine.store(erim::pool::SNAPSHOT_POOL);
@@ -2742,9 +2742,9 @@ namespace erim::mms
     }
 
     void MmsServerDevice::pull(SelfEntry*) {}
-    void MmsServerDevice::push(SelfEntry*, Unified_t) {}
+    void MmsServerDevice::push(SelfEntry*, Unit) {}
 
-    void MmsServerDevice::push(SubEntry* sub, Unified_t) {
+    void MmsServerDevice::push(SubEntry* sub, Unit) {
         auto* vars = m_vars_snapshot.load(std::memory_order_acquire);
         if (auto it = vars->by_snap.find(sub->snap);
             it != vars->by_snap.end()) {

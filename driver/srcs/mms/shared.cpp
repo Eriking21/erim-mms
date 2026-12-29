@@ -40,7 +40,7 @@ namespace
     using erim::snapshot::Snap;
     using erim::snapshot::SubEntry;
     using erim::snapshot::TypeCode;
-    using erim::snapshot::Unified_t;
+    using erim::unified::Unit;
     using erim::snapshot::VirtualDevice;
 
     constexpr std::string_view kRemoteCloseAppPath = "sys.device0.connected";
@@ -147,7 +147,7 @@ namespace
     }
 
     std::vector<uint8_t>
-    encode_snap_value_to_ber(const Snap* snap, Unified_t val) {
+    encode_snap_value_to_ber(const Snap* snap, Unit val) {
         std::vector<uint8_t> out;
         const TypeCode tc = snap->type;
         if (tc == TypeCode::VAR_BOOL()) {
@@ -196,7 +196,7 @@ namespace
                 erim::TrivialVarlen<const char, erim::pool::TicketHead>>) {
             req.val.ptr = (void*)v.ptr;
         } else {
-            req.val = Unified_t{(uint64_t)v};
+            req.val = Unit{(uint64_t)v};
         }
         req.out_status = nullptr;
         req.out_done   = nullptr;
@@ -266,12 +266,12 @@ namespace
                 cb_idx
             ),
             .idx   = (1u << 8u) | 1u,
-            .value = Unified_t::zero()
+            .value = Unit::zero()
         };
         base[4u] = Ticket{
             .head  = Ticket::Head::make(ServiceId::Noop),
             .idx   = 3u,
-            .value = Unified_t::zero()
+            .value = Unit::zero()
         };
         const Ticket master{
             .head = Ticket::Head::make(
@@ -336,8 +336,8 @@ namespace
         }
 
         void pull(SelfEntry*) {}
-        void push(SelfEntry*, Unified_t) {}
-        void push(SubEntry*, Unified_t) {}
+        void push(SelfEntry*, Unit) {}
+        void push(SubEntry*, Unit) {}
         void sync() {}
 
         bool send_peer_close(bool close_peer_app) noexcept {
@@ -570,7 +570,7 @@ namespace
                             results.emplace_back(false, std::vector<uint8_t>{});
                         }
                         else {
-                            const Unified_t u = s->pull(Snap::Output);
+                            const Unit u = s->pull(Snap::Output);
                             results.emplace_back(
                                 true, encode_snap_value_to_ber(s, u)
                             );
@@ -663,7 +663,7 @@ namespace
 
         void pull(SelfEntry*) {}
 
-        void push(SelfEntry* entry, Unified_t in) {
+        void push(SelfEntry* entry, Unit in) {
             for (auto& kv : m_queued_writes) {
                 if (kv.first == entry) {
                     kv.second = in;
@@ -673,7 +673,7 @@ namespace
             m_queued_writes.emplace_back(entry, in);
         }
 
-        void push(SubEntry*, Unified_t) {}
+        void push(SubEntry*, Unit) {}
 
         void sync() {
             if (!m_alive.load(std::memory_order_acquire) || !m_conn) {
@@ -690,7 +690,7 @@ namespace
                 for (size_t i = 0u; i < n; ++i) {
                     SelfEntry* e = &self_vars[i];
                     if (!e->snap) continue;
-                    const Unified_t cur = e->snap->pull(Snap::Input);
+                    const Unit cur = e->snap->pull(Snap::Input);
                     bool found          = false;
                     for (auto& kv : m_queued_writes) {
                         if (kv.first == e) {
@@ -707,8 +707,8 @@ namespace
                 std::vector<std::pair<std::string, std::vector<uint8_t>>> batch;
                 batch.reserve(m_queued_writes.size());
 
-                std::pair<SelfEntry*, Unified_t> seq_item{
-                    nullptr, Unified_t::zero()
+                std::pair<SelfEntry*, Unit> seq_item{
+                    nullptr, Unit::zero()
                 };
                 for (const auto& kv : m_queued_writes) {
                     std::string name(kv.first->name_sv());
@@ -823,7 +823,7 @@ namespace
         uint64_t m_last_attempt_us{0u};
 
         static constexpr size_t kPendingCap = 256u;
-        std::vector<std::pair<SelfEntry*, Unified_t>> m_queued_writes;
+        std::vector<std::pair<SelfEntry*, Unit>> m_queued_writes;
         std::array<std::atomic<uint32_t>, kPendingCap> m_pending_ids{};
 
         bool insert_pending_id(uint32_t inv) noexcept {
