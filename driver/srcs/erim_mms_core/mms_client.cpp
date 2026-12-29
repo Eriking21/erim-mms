@@ -7,6 +7,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 namespace erim::mms
 {
@@ -54,8 +55,7 @@ namespace erim::mms
 
         m_connected.store(true, std::memory_order_release);
         m_reader_done.store(0u, std::memory_order_release);
-        erim::unified::pool(erim::unified::IO_POOL)
-            .add_threads(1u);
+        erim::lf::try_grow_io_pool();
         m_reader_routine[0]           = erim::unified::Ticket{};
         m_reader_routine[0].value.ptr = (void*)this;
         m_reader_routine[1]           = erim::unified::Ticket{
@@ -123,6 +123,7 @@ namespace erim::mms
         }
         fail_all_pending();
         while (m_reader_done.load(std::memory_order_acquire) == 0u) {
+            std::this_thread::yield();
         }
         fail_all_pending();
         m_conn.reset();

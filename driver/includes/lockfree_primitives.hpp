@@ -200,4 +200,20 @@ namespace erim::lf
         alignas(64) mutable std::atomic<uint32_t> m_draining{0u};
         alignas(64) mutable OpNode* m_first{&m_stub};
     };
+
+    // Bounded IO_POOL growth guard to prevent unbounded OS thread leaks on
+    // repeated reconnects or accepted MMS client sessions.
+    inline bool try_grow_io_pool(uint32_t max_extra = 16u) noexcept {
+        static std::atomic<uint32_t> s_added{0u};
+        uint32_t cur = s_added.load(std::memory_order_relaxed);
+        while (cur < max_extra) {
+            if (s_added.compare_exchange_weak(
+                    cur, cur + 1u, std::memory_order_relaxed
+                )) {
+                erim::unified::pool(erim::unified::IO_POOL).add_threads(1u);
+                return true;
+            }
+        }
+        return false;
+    }
 }  // namespace erim::lf

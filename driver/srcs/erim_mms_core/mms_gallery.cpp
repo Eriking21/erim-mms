@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 namespace erim::mms
 {
@@ -16,12 +17,29 @@ namespace erim::mms
             return erim::unified::clock_hardware_now_us() / 1000ULL;
         }
 
+        constexpr size_t kMaxOpenFiles   = 64u;
+        constexpr size_t kMaxOpenUploads = 64u;
+        constexpr int kMaxServerSessions = 64;
+
+        bool is_path_within(
+            const std::filesystem::path& root,
+            const std::filesystem::path& candidate
+        ) {
+            auto rit = root.begin();
+            auto cit = candidate.begin();
+            for (; rit != root.end(); ++rit, ++cit) {
+                if (cit == candidate.end() || *rit != *cit) return false;
+            }
+            return true;
+        }
+
         bool resolve_safe_rel_path(
             const std::filesystem::path& root,
             std::string_view rel,
             std::filesystem::path& out
         ) {
             if (rel.empty() || rel.size() > 512) return false;
+            if (rel.find('\0') != std::string_view::npos) return false;
             std::string s(rel);
             std::replace(s.begin(), s.end(), '\\', '/');
             while (!s.empty() && s.front() == '/') s.erase(s.begin());
@@ -30,7 +48,25 @@ namespace erim::mms
             for (const auto& part : p) {
                 if (part == ".." || part == ".") return false;
             }
-            out = root / p;
+
+            std::error_code ec;
+            const std::filesystem::path canon_root =
+                std::filesystem::weakly_canonical(root, ec);
+            if (ec) return false;
+
+            std::filesystem::path cur = root;
+            for (const auto& part : p) {
+                cur /= part;
+                const auto st = std::filesystem::symlink_status(cur, ec);
+                if (!ec && std::filesystem::is_symlink(st)) return false;
+                ec.clear();
+            }
+
+            const std::filesystem::path canon_target =
+                std::filesystem::weakly_canonical(root / p, ec);
+            if (ec || !is_path_within(canon_root, canon_target)) return false;
+            if (canon_target == canon_root) return false;
+            out = canon_target;
             return true;
         }
 
@@ -66,12 +102,12 @@ namespace erim::mms
             }
             else {
                 uint8_t n = lb & 0x7Fu;
-                if (n == 0 || n > 4 || off + n > len) return false;
+                if (n == 0 || n > 4 || n > len - off) return false;
                 val_len = 0;
                 for (uint8_t i = 0; i < n; ++i)
                     val_len = (val_len << 8) | data[off++];
             }
-            if (off + val_len > len) return false;
+            if (val_len > len - off) return false;
             val_off = off;
             off += val_len;
             return true;
@@ -1051,8 +1087,7 @@ namespace erim::mms
         }
 
         m_reader_done.store(0u, std::memory_order_release);
-                erim::unified::pool(erim::unified::IO_POOL)
-            .add_threads(1u);
+        erim::lf::try_grow_io_pool();
         m_reader_routine[0]           = erim::unified::Ticket{};
         m_reader_routine[0].value.ptr = (void*)this;
         m_reader_routine[1]           = erim::unified::Ticket{
@@ -1083,6 +1118,7 @@ namespace erim::mms
         }
         fail_all_service_calls();
         while (m_reader_done.load(std::memory_order_acquire) == 0u) {
+            std::this_thread::yield();
         }
         m_conn.reset();
         std::vector<erim::unified::Ticket> aborted_continuations;
@@ -2038,7 +2074,17 @@ namespace erim::mms
         (void)self;
 
         constexpr size_t kChunk = 65536u;
-        if (st->chunk_buf.size() < kChunk) st->chunk_buf.resize(kChunk);
+        if (st->chunk_buf.size() < kChunk) {
+            try {
+                st->chunk_buf.resize(kChunk);
+            }
+            catch (...) {
+                st->fail_and_cleanup_here(
+                    "Sem memoria para buffer de upload", 4u
+                );
+                return erim::unified::jump<1u>::Success;
+            }
+        }
 
         size_t to_read = (st->total_bytes > st->offset)
                              ? (size_t)std::min<uint64_t>(
@@ -2696,8 +2742,7 @@ namespace erim::mms
             mms_submit_write(owner_key, connected, true);
         }
         m_accept_done.store(0u, std::memory_order_release);
-                erim::unified::pool(erim::unified::IO_POOL)
-            .add_threads(1u);
+        erim::lf::try_grow_io_pool();
         m_accept_routine[0]           = erim::unified::Ticket{};
         m_accept_routine[0].value.ptr = (void*)this;
         m_accept_routine[1]           = erim::unified::Ticket{
@@ -2733,6 +2778,7 @@ namespace erim::mms
             });
         }
         while (m_accept_done.load(std::memory_order_acquire) == 0u) {
+            std::this_thread::yield();
         }
         m_sessions_actor.exec([&]() { m_sessions.clear(); });
         if (connected && has_owner_key) {
@@ -2825,10 +2871,13 @@ namespace erim::mms
                 erim::net::accept_client(m_listen_sock, peer, peer_port);
             if (csock == erim::net::kInvalidSocket) continue;
 
+            if (m_client_count.load(std::memory_order_relaxed)
+                >= kMaxServerSessions) {
+                erim::net::close_socket(csock);
+                continue;
+            }
             auto sess  = std::make_shared<Session>();
             sess->conn = std::make_shared<MmsConnection>(csock, nullptr);
-            m_sessions_actor.exec([&]() { m_sessions.push_back(sess); });
-            m_client_count.fetch_add(1, std::memory_order_relaxed);
             struct MmsSessionJob {
                 MmsServerDevice* dev;
                 std::shared_ptr<Session> sess;
@@ -2841,26 +2890,26 @@ namespace erim::mms
                     return erim::unified::jump<0>::Success;
                 }
             };
-            auto* job =
-                new (std::nothrow) MmsSessionJob{this, std::move(sess), {}};
-            if (job) {
-                erim::unified::pool(erim::unified::IO_POOL)
-                    .add_threads(1u);
-                job->run_routine[0]           = erim::unified::Ticket{};
-                job->run_routine[0].value.ptr = (void*)job;
-                job->run_routine[1]           = erim::unified::Ticket{
-                              .head = erim::unified::Ticket::Head::make(
-                        erim::unified::ServiceId::DeviceCall, 0u,
-                        erim::unified::IO_POOL
-                    ),
-                              .idx   = 1u,
-                              .value = {.ptr = (void*)&MmsSessionJob::run_thunk}
-                };
-                job->run_routine[2] = erim::unified::Ticket{};
-                job->run_routine.store(
-                    erim::unified::IO_POOL
-                );
+            auto* job = new (std::nothrow) MmsSessionJob{this, sess, {}};
+            if (!job) {
+                sess->conn->close();
+                continue;
             }
+            m_sessions_actor.exec([&]() { m_sessions.push_back(sess); });
+            m_client_count.fetch_add(1, std::memory_order_relaxed);
+            erim::lf::try_grow_io_pool();
+            job->run_routine[0]           = erim::unified::Ticket{};
+            job->run_routine[0].value.ptr = (void*)job;
+            job->run_routine[1]           = erim::unified::Ticket{
+                          .head = erim::unified::Ticket::Head::make(
+                    erim::unified::ServiceId::DeviceCall, 0u,
+                    erim::unified::IO_POOL
+                ),
+                          .idx   = 1u,
+                          .value = {.ptr = (void*)&MmsSessionJob::run_thunk}
+            };
+            job->run_routine[2] = erim::unified::Ticket{};
+            job->run_routine.store(erim::unified::IO_POOL);
         }
     }
 
@@ -3279,9 +3328,13 @@ namespace erim::mms
                 if (std::filesystem::exists(froot, ec)) {
                     for (const auto& de :
                          std::filesystem::recursive_directory_iterator(
-                             froot, ec
+                             froot,
+                             std::filesystem::directory_options::
+                                 skip_permission_denied,
+                             ec
                          )) {
-                        if (!de.is_regular_file(ec)) continue;
+                        if (de.is_symlink(ec) || !de.is_regular_file(ec))
+                            continue;
                         std::string rel =
                             std::filesystem::relative(de.path(), froot, ec)
                                 .generic_string();
@@ -3307,8 +3360,13 @@ namespace erim::mms
                     decode_uint64(ip->value, init_pos);
                 std::filesystem::path fpath;
                 std::error_code ec;
-                if (!resolve_safe_rel_path(froot, fname, fpath)
-                    || !std::filesystem::is_regular_file(fpath, ec)) {
+                if (sess->open_files.size() >= kMaxOpenFiles) {
+                    sess->conn->send_mms_pdu(build_confirmed_error(
+                        inv, 11, 2, "Too many open files"
+                    ));
+                }
+                else if (!resolve_safe_rel_path(froot, fname, fpath)
+                         || !std::filesystem::is_regular_file(fpath, ec)) {
                     sess->conn->send_mms_pdu(
                         build_confirmed_error(inv, 11, 7, "File non-existent")
                     );
@@ -3319,14 +3377,21 @@ namespace erim::mms
                     );
                     uint64_t fsz =
                         (uint64_t)(std::filesystem::file_size(fpath, ec));
-                    if (init_pos > fsz) init_pos = fsz;
-                    ifs->seekg((std::streamoff)init_pos, std::ios::beg);
-                    int32_t fid = sess->next_frsm_id++;
-                    sess->open_files[fid] =
-                        OpenFile{std::move(ifs), fsz, init_pos};
-                    sess->conn->send_mms_pdu(
-                        build_file_open_response(inv, fid, fsz)
-                    );
+                    if (!ifs || !ifs->is_open() || ec) {
+                        sess->conn->send_mms_pdu(build_confirmed_error(
+                            inv, 11, 2, "Cannot open file"
+                        ));
+                    }
+                    else {
+                        if (init_pos > fsz) init_pos = fsz;
+                        ifs->seekg((std::streamoff)init_pos, std::ios::beg);
+                        int32_t fid = sess->next_frsm_id++;
+                        sess->open_files[fid] =
+                            OpenFile{std::move(ifs), fsz, init_pos};
+                        sess->conn->send_mms_pdu(
+                            build_file_open_response(inv, fid, fsz)
+                        );
+                    }
                 }
             }
             // FileRead [73] (64 KB streaming)
@@ -3397,9 +3462,17 @@ namespace erim::mms
                     ));
                 }
                 else {
-                    auto it = sess->open_uploads.find(fname);
+                    const std::string upload_key = fpath.generic_string();
+                    auto it = sess->open_uploads.find(upload_key);
                     if (offset == 0 || it == sess->open_uploads.end()
                         || !it->second) {
+                        if (it == sess->open_uploads.end()
+                            && sess->open_uploads.size() >= kMaxOpenUploads) {
+                            sess->conn->send_mms_pdu(build_confirmed_error(
+                                inv, 11, 2, "Too many open uploads"
+                            ));
+                            continue;
+                        }
                         std::error_code ec;
                         std::filesystem::create_directories(
                             fpath.parent_path(), ec
@@ -3415,7 +3488,7 @@ namespace erim::mms
                             continue;
                         }
                         it = sess->open_uploads
-                                 .insert_or_assign(fname, std::move(fs))
+                                 .insert_or_assign(upload_key, std::move(fs))
                                  .first;
                     }
 
@@ -3429,12 +3502,24 @@ namespace erim::mms
                             (std::streamsize)(data_node->value.size())
                         );
                     }
+                    bool io_ok = fs.good();
                     if (!more) {
                         fs.flush();
+                        io_ok = io_ok && fs.good();
                         fs.close();
                         sess->open_uploads.erase(it);
                     }
-                    sess->conn->send_mms_pdu(build_obtain_file_response(inv));
+                    if (!io_ok) {
+                        if (more) sess->open_uploads.erase(it);
+                        sess->conn->send_mms_pdu(build_confirmed_error(
+                            inv, 11, 2, "Failed writing destination file"
+                        ));
+                    }
+                    else {
+                        sess->conn->send_mms_pdu(
+                            build_obtain_file_response(inv)
+                        );
+                    }
                 }
             }
         }

@@ -463,13 +463,13 @@ namespace erim::mms
             }
             else {
                 uint8_t n = lb & 0x7Fu;
-                if (n == 0 || n > 4 || off + n > len) return false;
+                if (n == 0 || n > 4 || n > len - off) return false;
                 content_len = 0;
                 for (uint8_t i = 0; i < n; ++i) {
                     content_len = (content_len << 8) | data[off++];
                 }
             }
-            if (off + content_len > len) return false;
+            if (content_len > len - off) return false;
             content_off = off;
             return true;
         }

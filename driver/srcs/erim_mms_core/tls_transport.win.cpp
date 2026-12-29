@@ -26,6 +26,7 @@ namespace erim::tls
         CredHandle client_cred{};
         bool client_cred_valid{false};
         bool is_client{false};
+        bool verify_peer{true};
         erim::net::socket_t sock{erim::net::kInvalidSocket};
         CtxtHandle h_ctxt{};
         bool ctxt_valid{false};
@@ -212,10 +213,11 @@ namespace erim::tls
         m_conn->sock       = sock;
     }
 
-    TlsConnection::TlsConnection(erim::net::socket_t sock)
+    TlsConnection::TlsConnection(erim::net::socket_t sock, bool verify_peer)
         : m_conn(std::make_unique<TlsNativeConn>()) {
-        m_conn->is_client = true;
-        m_conn->sock      = sock;
+        m_conn->is_client   = true;
+        m_conn->verify_peer = verify_peer;
+        m_conn->sock        = sock;
     }
 
     TlsConnection::~TlsConnection() {
@@ -349,8 +351,10 @@ namespace erim::tls
     ) {
         SCHANNEL_CRED sc{};
         sc.dwVersion = SCHANNEL_CRED_VERSION;
-        sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION
-                     | SCH_USE_STRONG_CRYPTO;
+        sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+        if (!m_conn->verify_peer) {
+            sc.dwFlags |= SCH_CRED_MANUAL_CRED_VALIDATION;  // erim:allow-check (explicit verify_peer=false opt-out)
+        }
 
         TimeStamp expiry{};
         SECURITY_STATUS st = AcquireCredentialsHandleW(
@@ -374,8 +378,10 @@ namespace erim::tls
         std::wstring target = utf8_to_wide(server_host);
         DWORD req_flags     = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT
                           | ISC_REQ_CONFIDENTIALITY | ISC_REQ_EXTENDED_ERROR
-                          | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM
-                          | ISC_REQ_MANUAL_CRED_VALIDATION;
+                          | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
+        if (!m_conn->verify_peer) {
+            req_flags |= ISC_REQ_MANUAL_CRED_VALIDATION;  // erim:allow-check (explicit verify_peer=false opt-out)
+        }
 
         bool first = true;
         while (true) {

@@ -18,24 +18,21 @@ namespace erim::mms
     };
 
     static constexpr erim::unified::SnapDesc kMmsDeviceSnaps[] = {
-        {"dev", erim::unified::TypeCode::VAR_U64()},
         {"conn", erim::unified::TypeCode::VAR_U64()},
     };
 
     struct MmsSnaps {
-        erim::unified::Snap* const dev;
         erim::unified::Snap* const conn;
     };
 
     struct MmsLib {
         static constexpr erim::FixedString kDriver{"mms"};
 
-        erim::LibSlot<"start", void, MmsSnaps> start{};
-        erim::LibSlot<"stop", void, MmsSnaps> stop{};
-        erim::LibSlot<"peer_close", MmsPeerCloseReq, MmsSnaps> peer_close{};
-        erim::LibSlot<"pending_count", MmsPendingReq, MmsSnaps>
-            pending_count{};
-        erim::LibSlot<"accept_loop", void, MmsSnaps> accept_loop{};
-        erim::LibSlot<"reader_loop", void, MmsSnaps> reader_loop{};
+        erim::LibSlot<"start", void> start{};
+        erim::LibSlot<"stop", void> stop{};
+        erim::LibSlot<"peer_close", MmsPeerCloseReq> peer_close{};
+        erim::LibSlot<"pending_count", MmsPendingReq> pending_count{};
+        erim::LibSlot<"accept_loop", void> accept_loop{};
+        erim::LibSlot<"reader_loop", void> reader_loop{};
     };
 }  // namespace erim::mms

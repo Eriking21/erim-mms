@@ -32,8 +32,10 @@ namespace erim::tls
        public:
         // Server-side TLS connection
         TlsConnection(TlsServerContext& ctx, erim::net::socket_t sock);
-        // Client-side TLS connection
-        explicit TlsConnection(erim::net::socket_t sock);
+        // Client-side TLS connection (certificate + hostname verified by default)
+        explicit TlsConnection(
+            erim::net::socket_t sock, bool verify_peer = true
+        );
         ~TlsConnection();
         TlsConnection(const TlsConnection&)            = delete;
         TlsConnection& operator=(const TlsConnection&) = delete;

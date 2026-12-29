@@ -6,6 +6,7 @@
 #    include <openssl/rsa.h>
 #    include <openssl/ssl.h>
 #    include <openssl/x509.h>
+#    include <openssl/x509v3.h>
 #endif
 
 namespace erim::tls
@@ -26,6 +27,7 @@ namespace erim::tls
         void* dummy{nullptr};
 #endif
         erim::net::socket_t sock{erim::net::kInvalidSocket};
+        bool verify_peer{true};
     };
 
     TlsServerContext::TlsServerContext()
@@ -112,13 +114,20 @@ namespace erim::tls
 #endif
     }
 
-    TlsConnection::TlsConnection(erim::net::socket_t sock)
+    TlsConnection::TlsConnection(erim::net::socket_t sock, bool verify_peer)
         : m_conn(std::make_unique<TlsNativeConn>()) {
-        m_conn->sock = sock;
+        m_conn->sock        = sock;
+        m_conn->verify_peer = verify_peer;
 #if defined(ERIM_HAS_OPENSSL)
         m_conn->owned_ctx = SSL_CTX_new(TLS_client_method());
         if (m_conn->owned_ctx) {
-            SSL_CTX_set_verify(m_conn->owned_ctx, SSL_VERIFY_NONE, nullptr);
+            if (verify_peer) {
+                SSL_CTX_set_default_verify_paths(m_conn->owned_ctx);
+                SSL_CTX_set_verify(m_conn->owned_ctx, SSL_VERIFY_PEER, nullptr);
+            }
+            else {
+                SSL_CTX_set_verify(m_conn->owned_ctx, SSL_VERIFY_NONE, nullptr);  // erim:allow-check (explicit verify_peer=false opt-out)
+            }
             m_conn->ssl = SSL_new(m_conn->owned_ctx);
             if (m_conn->ssl) SSL_set_fd(m_conn->ssl, sock);
         }
@@ -162,6 +171,21 @@ namespace erim::tls
         if (!server_host.empty()) {
             std::string h(server_host);
             SSL_set_tlsext_host_name(m_conn->ssl, h.c_str());
+            if (m_conn->verify_peer) {
+                X509_VERIFY_PARAM* param = SSL_get0_param(m_conn->ssl);
+                if (!param) {
+                    error_out = "SSL_get0_param failed";
+                    return false;
+                }
+                if (X509_VERIFY_PARAM_set1_ip_asc(param, h.c_str()) != 1
+                    && X509_VERIFY_PARAM_set1_host(
+                           param, h.c_str(), h.size()
+                       )
+                           != 1) {
+                    error_out = "Failed to set TLS verification hostname";
+                    return false;
+                }
+            }
         }
         if (SSL_connect(m_conn->ssl) != 1) {
             error_out = "SSL_connect failed";

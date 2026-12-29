@@ -247,7 +247,7 @@ namespace
                                : g_self_cbs;
         if (!dev || !cbs || cb_idx == 0u) return false;
 
-        erim::unified::pool(erim::unified::IO_POOL).add_threads(1u);
+        erim::lf::try_grow_io_pool();
         Ticket* base = erim::unified::routine_bucket_alloc(
             2u, erim::unified::IO_POOL, 3u, 1u, 4u, 4u
         );
@@ -977,87 +977,15 @@ namespace
         return true;
     }
 
-    template <typename ArgT>
-    [[nodiscard]] inline const ArgT& ticket_arg(const Ticket* tk) noexcept {
-        static_assert(std::is_trivially_copyable_v<ArgT>);
-        static_assert(alignof(ArgT) <= 16u);
-        const uint8_t* raw = (const uint8_t*)tk;
-        constexpr size_t kOff =
-            (sizeof(ArgT) <= 8u && alignof(ArgT) <= 8u) ? 8u : 16u;
-        return *(const ArgT*)(raw + kOff);
-    }
-
-    static uint32_t mms_start(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
-        auto* raw =
-            snaps.dev
-                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
-                : nullptr;
-        if (!raw) return (uint32_t)step_jump<void>::Success;
-        return (uint32_t)op_start(raw);
-    }
-
-    static uint32_t mms_stop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
-        auto* raw =
-            snaps.dev
-                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
-                : nullptr;
-        if (!raw) return (uint32_t)step_jump<void>::Success;
-        return (uint32_t)op_stop(raw);
-    }
-
-    static uint32_t
-    mms_peer_close(erim::mms::MmsSnaps& snaps, Ticket* tk) noexcept {
-        auto* raw =
-            snaps.dev
-                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
-                : nullptr;
-        if (!raw) return (uint32_t)step_jump<MmsPeerCloseReq>::Success;
-        return (uint32_t)op_peer_close(raw, ticket_arg<MmsPeerCloseReq>(tk));
-    }
-
-    static uint32_t
-    mms_pending_count(erim::mms::MmsSnaps& snaps, Ticket* tk) noexcept {
-        auto* raw =
-            snaps.dev
-                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
-                : nullptr;
-        if (!raw) return (uint32_t)step_jump<MmsPendingReq>::Success;
-        return (uint32_t)op_pending_count(raw, ticket_arg<MmsPendingReq>(tk));
-    }
-
-    static uint32_t
-    mms_accept_loop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
-        auto* raw =
-            snaps.dev
-                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
-                : nullptr;
-        if (!raw) return (uint32_t)step_jump<void>::Success;
-        return (uint32_t)op_accept_loop(raw);
-    }
-
-    static uint32_t
-    mms_reader_loop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
-        auto* raw =
-            snaps.dev
-                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
-                : nullptr;
-        if (!raw) return (uint32_t)step_jump<void>::Success;
-        return (uint32_t)op_reader_loop(raw);
-    }
-
     constexpr const char* kProtocols[] = {"mms", "mms-server", "mms-config"};
 
     constexpr erim::ErimExportEntry kExports[] = {
-        {erim::kDeclOf<"start", void>.data, erim::as_callback<&mms_start>()},
-        {erim::kDeclOf<"stop", void>.data, erim::as_callback<&mms_stop>()},
-        {erim::kDeclOf<"peer_close", MmsPeerCloseReq>.data,
-         erim::as_callback<&mms_peer_close>()},
-        {erim::kDeclOf<"pending_count", MmsPendingReq>.data,
-         erim::as_callback<&mms_pending_count>()},
-        {erim::kDeclOf<"accept_loop", void>.data,
-         erim::as_callback<&mms_accept_loop>()},
-        {erim::kDeclOf<"reader_loop", void>.data,
-         erim::as_callback<&mms_reader_loop>()}
+        erim::make_export<"start", &op_start>(),
+        erim::make_export<"stop", &op_stop>(),
+        erim::make_export<"peer_close", &op_peer_close>(),
+        erim::make_export<"pending_count", &op_pending_count>(),
+        erim::make_export<"accept_loop", &op_accept_loop>(),
+        erim::make_export<"reader_loop", &op_reader_loop>()
     };
 
     constexpr erim::ErimLibDesc kDesc{
