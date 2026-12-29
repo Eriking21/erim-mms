@@ -504,12 +504,9 @@ namespace
                 const auto& dn = data.children[i];
 
                 if (path == kRemoteCloseAppPath) {
-                    const bool v = (!dn.value.empty() && dn.value[0] != 0u);
-                    if (!v) {
-                        if (erim::snapshot::VirtualDevice* app_dev = nullptr)
-                            app_dev->request_connect(false);
-                    }
-                    results[i] = -1;
+                    // Remote app-device shutdown is not bound to this device;
+                    // report object-non-existent instead of silently succeeding.
+                    results[i] = 10;
                     continue;
                 }
                 if (path == kRemoteCloseCfgPath) {

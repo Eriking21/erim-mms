@@ -117,32 +117,33 @@ namespace erim::lf
         auto exec(Fn&& fn) const noexcept(noexcept(fn())) -> decltype(fn()) {
             if (current_draining_bucket() == this) return fn();
 
-            // Acquire exclusive draining ownership (flat-combining FIFO)
-            uint32_t expected = 0u;
-            if (m_draining.compare_exchange_strong(
-                    expected, 1u, std::memory_order_acq_rel
-                )) {
-                const void* prev          = current_draining_bucket();
-                current_draining_bucket() = this;
-                struct Guard {
-                    const TicketBucket* self;
-                    const void* prev_b;
-                    ~Guard() noexcept {
-                        self->drain_queued_locked();
-                        current_draining_bucket() = prev_b;
-                        self->m_draining.store(0u, std::memory_order_release);
-                        if (self->m_first->next.load(std::memory_order_acquire)
-                            != nullptr) {
-                            self->drain_if_owner();
-                        }
-                    }
-                } guard{this, prev};
-
-                drain_queued_locked();
-                return fn();
+            // Acquire exclusive draining ownership (flat-combining FIFO, never unlocked!)
+            for (;;) {
+                uint32_t expected = 0u;
+                if (m_draining.compare_exchange_weak(
+                        expected, 1u, std::memory_order_acq_rel,
+                        std::memory_order_relaxed
+                    )) {
+                    break;
+                }
             }
+            const void* prev          = current_draining_bucket();
+            current_draining_bucket() = this;
+            struct Guard {
+                const TicketBucket* self;
+                const void* prev_b;
+                ~Guard() noexcept {
+                    self->drain_queued_locked();
+                    current_draining_bucket() = prev_b;
+                    self->m_draining.store(0u, std::memory_order_release);
+                    if (self->m_first->next.load(std::memory_order_acquire)
+                        != nullptr) {
+                        self->drain_if_owner();
+                    }
+                }
+            } guard{this, prev};
 
-            // Re-try once after current owner releases, otherwise run directly
+            drain_queued_locked();
             return fn();
         }
 

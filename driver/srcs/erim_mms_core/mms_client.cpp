@@ -829,7 +829,12 @@ namespace erim::mms
             err_out = "Nao foi possivel abrir arquivo local: " + local_path;
             return false;
         }
-        uint64_t total_sz = (uint64_t)(fin.tellg());
+        const std::streampos pos = fin.tellg();
+        if (pos < 0) {
+            err_out = "Falha ao determinar tamanho do arquivo local: " + local_path;
+            return false;
+        }
+        uint64_t total_sz = (uint64_t)pos;
         fin.seekg(0, std::ios::beg);
 
         constexpr size_t kChunk = 65536u;
@@ -844,6 +849,11 @@ namespace erim::mms
             if (to_read > 0) {
                 fin.read((char*)(buf.data()), (std::streamsize)(to_read));
                 to_read = (size_t)(fin.gcount());
+                if (to_read == 0u) {
+                    err_out = "Leitura interrompida antes do fim do arquivo: "
+                              + local_path;
+                    return false;
+                }
             }
             bool more    = (offset + to_read < total_sz);
             uint32_t inv = m_next_invoke.fetch_add(1);

@@ -299,13 +299,13 @@ namespace erim::ber
         }
         else {
             size_t nlen = lb & 0x7Fu;
-            if (nlen == 0 || nlen > 8 || offset + nlen > len) return false;
+            if (nlen == 0 || nlen > 4 || nlen > len - offset) return false;
             for (size_t i = 0; i < nlen; ++i) {
                 content_len = (content_len << 8) | data[offset++];
             }
         }
 
-        if (offset + content_len > len) return false;
+        if (content_len > len - offset) return false;
         const uint8_t* content_ptr = data + offset;
         out.value.assign(content_ptr, content_ptr + content_len);
         offset += content_len;

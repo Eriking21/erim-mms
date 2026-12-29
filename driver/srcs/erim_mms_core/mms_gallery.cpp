@@ -3016,7 +3016,11 @@ namespace erim::mms
                                                   : (sess->tx_list_buf.size()
                                                              <= 0xFFFFu
                                                          ? 3u
-                                                         : 5u)))
+                                                         : (sess->tx_list_buf
+                                                                    .size()
+                                                                <= 0xFFFFFFu
+                                                                ? 4u
+                                                                : 5u))))
                                     + sess->tx_list_buf.size();
                                 sess->tx_resp_buf.push_back(0xA4);
                                 append_length(sess->tx_resp_buf, inner_len);
