@@ -11,7 +11,7 @@ namespace erim::log
     namespace
     {
         // Bucket dedicado na FILE_MANAGERS: append/clear são 100% assíncronos via Ticket!
-        erim::lf::TicketBucket<erim::pool::FILE_POOL> g_log_bucket;
+        erim::lf::TicketBucket<erim::unified::FILE_POOL> g_log_bucket;
 
         std::filesystem::path log_path() {
             return erim::proc::get_state_directory() / "activity.log";

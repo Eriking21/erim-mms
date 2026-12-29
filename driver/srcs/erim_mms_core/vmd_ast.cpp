@@ -726,7 +726,7 @@ namespace erim::mms
     }
 
     uint64_t VmdStore::steady_now_ms() noexcept {
-        return erim::pool::clock_hardware_now_us() / 1000ULL;
+        return erim::unified::clock_hardware_now_us() / 1000ULL;
     }
 
     VmdStore::VmdStore() {

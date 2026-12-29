@@ -8,13 +8,12 @@
 namespace erim::mms
 {
     using namespace erim::ber;
-    using namespace erim::snapshot;
-    using namespace erim::pool;
+    using namespace erim::unified;
 
     namespace
     {
         uint64_t steady_now_ms() noexcept {
-            return erim::pool::clock_hardware_now_us() / 1000ULL;
+            return erim::unified::clock_hardware_now_us() / 1000ULL;
         }
 
         bool resolve_safe_rel_path(
@@ -164,15 +163,15 @@ namespace erim::mms
             uint8_t* token_ptr, const Snap* snap, const T& v
         ) noexcept {
             if (!snap) return false;
-            erim::snapshot::SnapWriteReq req{};
+            erim::unified::SnapWriteReq req{};
             req.ro_snap    = snap;
             if constexpr (
                 std::is_same_v<
                     std::decay_t<T>,
-                    erim::TrivialVarlen<const char, erim::pool::TicketHead>>
+                    erim::TrivialVarlen<const char, erim::unified::TicketHead>>
                 || std::is_same_v<
                     std::decay_t<T>,
-                    erim::TrivialVarlen<const uint8_t, erim::pool::TicketHead>>) {
+                    erim::TrivialVarlen<const uint8_t, erim::unified::TicketHead>>) {
                 req.val.ptr = (void*)v.ptr;
             } else {
                 req.val = Unit{v};
@@ -180,10 +179,10 @@ namespace erim::mms
             req.token_ptr  = token_ptr;
             req.out_status = nullptr;
             req.out_done   = nullptr;
-            return erim::Routine<erim::pool::SNAPSHOT_POOL>()
+            return erim::Routine<erim::unified::SNAPSHOT_POOL>()
                 .service<
-                    erim::pool::ServiceId::Snapshot,
-                    erim::pool::SnapTask::SnapWrite>(req)
+                    erim::unified::ServiceId::Snapshot,
+                    erim::unified::SnapTask::SnapWrite>(req)
                 .deliver();
         }
 
@@ -793,11 +792,11 @@ namespace erim::mms
         if (!snap) return;
         if (text.empty()) {
             mms_submit_write(
-                nullptr, snap, erim::pool::TrivialVarlen<const char>{}
+                nullptr, snap, erim::unified::TrivialVarlen<const char>{}
             );
             return;
         }
-        erim::pool::TrivialVarlen<const char> vec(text.data(), text.size());
+        erim::unified::TrivialVarlen<const char> vec(text.data(), text.size());
         mms_submit_write(nullptr, snap, vec);
     }
 
@@ -807,17 +806,17 @@ namespace erim::mms
         if (!snap) return;
         if (!data || len == 0) {
             mms_submit_write(
-                nullptr, snap, erim::pool::TrivialVarlen<const uint8_t>{}
+                nullptr, snap, erim::unified::TrivialVarlen<const uint8_t>{}
             );
             return;
         }
-        erim::pool::TrivialVarlen<const uint8_t> vec(data, len);
+        erim::unified::TrivialVarlen<const uint8_t> vec(data, len);
         mms_submit_write(nullptr, snap, vec);
     }
 
     std::string read_string_snap(const Snap* snap, Snap::Pipe pipe) {
         if (!snap) return {};
-        auto v = snap->pull<erim::pool::TrivialVarlen<const char>>(pipe);
+        auto v = snap->pull<erim::unified::TrivialVarlen<const char>>(pipe);
         return v.begin() ? std::string(v.begin(), v.count()) : std::string{};
     }
 
@@ -1052,27 +1051,27 @@ namespace erim::mms
         }
 
         m_reader_done.store(0u, std::memory_order_release);
-                erim::pool::pool(erim::pool::IO_POOL)
+                erim::unified::pool(erim::unified::IO_POOL)
             .add_threads(1u);
-        m_reader_routine[0]           = erim::pool::Ticket{};
+        m_reader_routine[0]           = erim::unified::Ticket{};
         m_reader_routine[0].value.ptr = (void*)this;
-        m_reader_routine[1]           = erim::pool::Ticket{
-                      .head = erim::pool::Ticket::Head::make(
-                erim::pool::ServiceId::DeviceCall, 0u,
-                erim::pool::IO_POOL
+        m_reader_routine[1]           = erim::unified::Ticket{
+                      .head = erim::unified::Ticket::Head::make(
+                erim::unified::ServiceId::DeviceCall, 0u,
+                erim::unified::IO_POOL
             ),
                       .idx   = 1u,
                       .value = {.ptr = (void*)&MmsClientDevice::reader_thunk}
         };
-        m_reader_routine[2] = erim::pool::Ticket{};
-        m_reader_routine.store(erim::pool::IO_POOL);
+        m_reader_routine[2] = erim::unified::Ticket{};
+        m_reader_routine.store(erim::unified::IO_POOL);
     }
 
-    erim::pool::jump<0> MmsClientDevice::reader_thunk(void* ctx) noexcept {
+    erim::unified::jump<0> MmsClientDevice::reader_thunk(void* ctx) noexcept {
         auto* self = (MmsClientDevice*)ctx;
         self->reader_loop();
         self->m_reader_done.store(1u, std::memory_order_release);
-        return erim::pool::jump<0>::Success;
+        return erim::unified::jump<0>::Success;
     }
 
     void MmsClientDevice::disconnect() {
@@ -1086,7 +1085,7 @@ namespace erim::mms
         while (m_reader_done.load(std::memory_order_acquire) == 0u) {
         }
         m_conn.reset();
-        std::vector<erim::pool::Ticket> aborted_continuations;
+        std::vector<erim::unified::Ticket> aborted_continuations;
         for (auto& slot : m_pending_slots) {
             uint32_t expected = kSlotActive;
             if (slot.state.compare_exchange_strong(
@@ -1126,18 +1125,18 @@ namespace erim::mms
     }
 
     // ── Os 6 hooks virtuais puros: 100% dedicados a variáveis da Gallery ──────
-    void MmsClientDevice::pull(SelfEntry* entry) {
+    void MmsClientDevice::pull(PublishedSnap* entry) {
         if (!m_cfg.auto_pull) return;
         if (!m_alive.load(std::memory_order_acquire)) return;
         m_queued_reads.push_back(entry);
     }
 
-    void MmsClientDevice::push(SelfEntry* entry, Unit in) {
+    void MmsClientDevice::push(PublishedSnap* entry, Unit in) {
         if (!m_alive.load(std::memory_order_acquire)) return;
         m_queued_writes.push_back({entry, in});
     }
 
-    void MmsClientDevice::push(SubEntry*, Unit) {}
+    void MmsClientDevice::push(SubscribedSnap*, Unit) {}
 
     void MmsClientDevice::sync() {
         if (!m_alive.load(std::memory_order_acquire) || !m_conn) {
@@ -1219,7 +1218,7 @@ namespace erim::mms
             pr.write_count = end - i;
             items.reserve(end - i);
             for (size_t j = i; j < end; ++j) {
-                SelfEntry* e = m_queued_writes[j].first;
+                PublishedSnap* e = m_queued_writes[j].first;
                 Unit v  = m_queued_writes[j].second;
                 std::vector<uint8_t> ber;
                 encode_unified_to_ber(
@@ -1596,7 +1595,7 @@ namespace erim::mms
     // ── ISO 9506-2 File Transfer Cooperativo via Tickets (ServiceId::DeviceCall) ──
     struct alignas(64) MmsClientDevice::AsyncFileTransfer {
         // Offset 0: Routine<18, 2, 1> ([0]=cleanup, [1].dev=client, steps at 2,5,8,11,14, [16]=final Noop)
-        erim::pool::Ticket::Routine<18, 2, 1> routine{};
+        erim::unified::Ticket::Routine<18, 2, 1> routine{};
 
         MmsClientDevice* client{nullptr};
         uint32_t dev_idx{UINT32_MAX};
@@ -1604,7 +1603,7 @@ namespace erim::mms
         std::string local_path{};
         FileTransferResult* result{nullptr};
         Snap* progress_snap{nullptr};
-        erim::pool::Ticket on_complete{};
+        erim::unified::Ticket on_complete{};
 
         // Estado da transferência
         int32_t frsm_id{0};
@@ -1622,9 +1621,9 @@ namespace erim::mms
         BerNode last_resp{};
         bool resp_ok{false};
 
-        [[nodiscard]] erim::pool::Ticket
-        master_at(uint32_t step_idx, erim::pool::PoolNumber p) noexcept {
-            using namespace erim::pool;
+        [[nodiscard]] erim::unified::Ticket
+        master_at(uint32_t step_idx, erim::unified::PoolNumber p) noexcept {
+            using namespace erim::unified;
             return Ticket{
                 .head    = Ticket::Head::make(ServiceId::Master, 0, p),
                 .idx     = step_idx,
@@ -1677,7 +1676,7 @@ namespace erim::mms
     bool MmsClientDevice::send_service_ticket(
         uint32_t invoke_id,
         const std::vector<uint8_t>& req_pdu,
-        erim::pool::Ticket continuation,
+        erim::unified::Ticket continuation,
         BerNode* resp_target,
         bool* resp_ok_target
     ) noexcept {
@@ -1718,26 +1717,26 @@ namespace erim::mms
     //        [8]=dl_read_send, [9]=arg, [10]=Noop(suspend)
     //        [11]=dl_read_write,[12]=arg,[13]=Noop(suspend)
     //        [14]=dl_close_send,[15]=arg,[16]=Noop(idx=16 -> cleanup)
-    erim::pool::jump<1u> MmsClientDevice::dl_open_send(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::dl_open_send(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
 
         const uint32_t inv =
             self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-        auto cont = st->master_at(5u, erim::pool::FILE_POOL);
+        auto cont = st->master_at(5u, erim::unified::FILE_POOL);
         if (!self->send_service_ticket(
                 inv, build_file_open_request(inv, st->remote_name, 0), cont,
                 &st->last_resp, &st->resp_ok
             )) {
             st->fail_and_cleanup_here("Falha ao enviar FileOpenRequest", 4u);
         }
-        return erim::pool::jump<1u>::Success;
+        return erim::unified::jump<1u>::Success;
     }
 
-    erim::pool::jump<1u> MmsClientDevice::dl_open_done(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::dl_open_done(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1747,7 +1746,7 @@ namespace erim::mms
             st->fail_and_cleanup_here(
                 "FileOpenResponse invalida ou erro remoto", 7u
             );
-            return erim::pool::jump<1u>::Success;
+            return erim::unified::jump<1u>::Success;
         }
 
         int64_t frsm64 = 0;
@@ -1776,36 +1775,36 @@ namespace erim::mms
             st->failed = true;
             st->error =
                 "Nao foi possivel criar arquivo local: " + st->local_path;
-            st->master_at(14u, erim::pool::IO_POOL).store();
-            return erim::pool::jump<1u>::Success;
+            st->master_at(14u, erim::unified::IO_POOL).store();
+            return erim::unified::jump<1u>::Success;
         }
 
-        st->master_at(8u, erim::pool::IO_POOL).store();
-        return erim::pool::jump<1u>::Success;
+        st->master_at(8u, erim::unified::IO_POOL).store();
+        return erim::unified::jump<1u>::Success;
     }
 
-    erim::pool::jump<1u> MmsClientDevice::dl_read_send(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::dl_read_send(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
 
         const uint32_t inv =
             self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-        auto cont = st->master_at(11u, erim::pool::FILE_POOL);
+        auto cont = st->master_at(11u, erim::unified::FILE_POOL);
         if (!self->send_service_ticket(
                 inv, build_file_read_request(inv, st->frsm_id), cont,
                 &st->last_resp, &st->resp_ok
             )) {
             st->failed = true;
             st->error  = "Falha ao enviar FileReadRequest";
-            st->master_at(14u, erim::pool::IO_POOL).store();
+            st->master_at(14u, erim::unified::IO_POOL).store();
         }
-        return erim::pool::jump<1u>::Success;
+        return erim::unified::jump<1u>::Success;
     }
 
-    erim::pool::jump<1u> MmsClientDevice::dl_read_write(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::dl_read_write(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1814,8 +1813,8 @@ namespace erim::mms
         if (!st->resp_ok || st->last_resp.children.size() < 2) {
             st->failed = true;
             st->error  = "FileReadResponse invalida ou erro remoto";
-            st->master_at(14u, erim::pool::IO_POOL).store();
-            return erim::pool::jump<1u>::Success;
+            st->master_at(14u, erim::unified::IO_POOL).store();
+            return erim::unified::jump<1u>::Success;
         }
 
         const auto& frr = st->last_resp.children[1];
@@ -1842,18 +1841,18 @@ namespace erim::mms
         }
 
         if (more) {
-            st->master_at(8u, erim::pool::IO_POOL).store();
+            st->master_at(8u, erim::unified::IO_POOL).store();
         }
         else {
             st->fout.flush();
             st->fout.close();
-            st->master_at(14u, erim::pool::IO_POOL).store();
+            st->master_at(14u, erim::unified::IO_POOL).store();
         }
-        return erim::pool::jump<1u>::Success;
+        return erim::unified::jump<1u>::Success;
     }
 
-    erim::pool::jump<1u> MmsClientDevice::dl_close_send(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::dl_close_send(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -1867,7 +1866,7 @@ namespace erim::mms
             );
             st->frsm_open = false;
         }
-        return erim::pool::jump<1u>::Success;
+        return erim::unified::jump<1u>::Success;
     }
 
     bool MmsClientDevice::start_download(
@@ -1875,9 +1874,9 @@ namespace erim::mms
         const std::string& local_path,
         FileTransferResult* result,
         Snap* progress_snap,
-        erim::pool::Ticket on_complete
+        erim::unified::Ticket on_complete
     ) noexcept {
-        using namespace erim::pool;
+        using namespace erim::unified;
         if (result) {
             result->state.store(0u, std::memory_order_release);
             result->bytes_transferred.store(0u, std::memory_order_release);
@@ -1893,7 +1892,7 @@ namespace erim::mms
             if (result) {
                 result->error = (dev_idx == UINT32_MAX)
                                     ? "MmsClientDevice nao registado em "
-                                      "erim::snapshot::devices"
+                                      "erim::unified::devices"
                                     : "Cliente MMS nao conectado";
                 result->state.store(2u, std::memory_order_release);
             }
@@ -1912,7 +1911,7 @@ namespace erim::mms
         st->on_complete   = on_complete;
 
         using StepCbFn =
-            uint32_t (*)(VirtualDevice*, erim::pool::Ticket*) noexcept;
+            uint32_t (*)(DriverVirtualDevice*, erim::unified::Ticket*) noexcept;
         auto fn_ptr = [](StepCbFn fn) noexcept -> void* {
             union {
                 StepCbFn f;
@@ -1924,64 +1923,64 @@ namespace erim::mms
         static void* const kTransferCallbacks[9] = {
             nullptr,
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_open_send(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_open_done(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_read_send(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_read_write(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::dl_close_send(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_read_chunk(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_send_chunk(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_chunk_ack(dev, a);
                     return 2u;
@@ -2013,7 +2012,7 @@ namespace erim::mms
             .idx   = 0u,
             .clean = &AsyncFileTransfer::cleanup
         };
-        auto* sess      = (erim::pool::SessionSlot*)(&st->routine[1]);
+        auto* sess      = (erim::unified::SessionSlot*)(&st->routine[1]);
         sess->dev       = this;
         sess->callbacks = kTransferCallbacks;
         set_step(2u, IO_POOL, 1u);
@@ -2031,8 +2030,8 @@ namespace erim::mms
     //        [2]=ul_read_chunk, [3]=arg, [4]=Noop(suspend)
     //        [5]=ul_send_chunk, [6]=arg, [7]=Noop(suspend)
     //        [8]=ul_chunk_ack,  [9]=arg, [10]=Noop(suspend / idx=10 -> cleanup)
-    erim::pool::jump<1u> MmsClientDevice::ul_read_chunk(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::ul_read_chunk(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -2052,12 +2051,12 @@ namespace erim::mms
         }
         st->chunk_len = to_read;
 
-        st->master_at(5u, erim::pool::IO_POOL).store();
-        return erim::pool::jump<1u>::Success;
+        st->master_at(5u, erim::unified::IO_POOL).store();
+        return erim::unified::jump<1u>::Success;
     }
 
-    erim::pool::jump<1u> MmsClientDevice::ul_send_chunk(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::ul_send_chunk(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -2065,7 +2064,7 @@ namespace erim::mms
         const bool more = (st->offset + st->chunk_len < st->total_bytes);
         const uint32_t inv =
             self->m_next_invoke.fetch_add(1, std::memory_order_relaxed);
-        auto cont = st->master_at(8u, erim::pool::FILE_POOL);
+        auto cont = st->master_at(8u, erim::unified::FILE_POOL);
         if (!self->send_service_ticket(
                 inv,
                 build_obtain_file_chunk_request(
@@ -2076,11 +2075,11 @@ namespace erim::mms
             )) {
             st->fail_and_cleanup_here("Falha ao enviar ObtainFile chunk", 7u);
         }
-        return erim::pool::jump<1u>::Success;
+        return erim::unified::jump<1u>::Success;
     }
 
-    erim::pool::jump<1u> MmsClientDevice::ul_chunk_ack(
-        VirtualDevice* dev, const Unit (&args)[1]
+    erim::unified::jump<1u> MmsClientDevice::ul_chunk_ack(
+        DriverVirtualDevice* dev, const Unit (&args)[1]
     ) noexcept {
         auto* self = (MmsClientDevice*)dev;
         auto* st   = (AsyncFileTransfer*)args[0].ptr;
@@ -2088,7 +2087,7 @@ namespace erim::mms
 
         if (!st->resp_ok) {
             st->fail_and_cleanup_here("Erro remoto no ObtainFile chunk", 10u);
-            return erim::pool::jump<1u>::Success;
+            return erim::unified::jump<1u>::Success;
         }
 
         st->offset += st->chunk_len;
@@ -2104,13 +2103,13 @@ namespace erim::mms
         }
 
         if (st->offset < st->total_bytes) {
-            st->master_at(2u, erim::pool::FILE_POOL).store();
-            return erim::pool::jump<1u>::Success;
+            st->master_at(2u, erim::unified::FILE_POOL).store();
+            return erim::unified::jump<1u>::Success;
         }
 
         st->fin.close();
         st->routine[10].idx = 10u;
-        return erim::pool::jump<1u>::Success;
+        return erim::unified::jump<1u>::Success;
     }
 
     bool MmsClientDevice::start_upload(
@@ -2118,9 +2117,9 @@ namespace erim::mms
         std::string_view remote_name,
         FileTransferResult* result,
         Snap* progress_snap,
-        erim::pool::Ticket on_complete
+        erim::unified::Ticket on_complete
     ) noexcept {
-        using namespace erim::pool;
+        using namespace erim::unified;
         if (result) {
             result->state.store(0u, std::memory_order_release);
             result->bytes_transferred.store(0u, std::memory_order_release);
@@ -2136,7 +2135,7 @@ namespace erim::mms
             if (result) {
                 result->error = (dev_idx == UINT32_MAX)
                                     ? "MmsClientDevice nao registado em "
-                                      "erim::snapshot::devices"
+                                      "erim::unified::devices"
                                     : "Cliente MMS nao conectado";
                 result->state.store(2u, std::memory_order_release);
             }
@@ -2172,7 +2171,7 @@ namespace erim::mms
         st->on_complete   = on_complete;
 
         using StepCbFn =
-            uint32_t (*)(VirtualDevice*, erim::pool::Ticket*) noexcept;
+            uint32_t (*)(DriverVirtualDevice*, erim::unified::Ticket*) noexcept;
         auto fn_ptr = [](StepCbFn fn) noexcept -> void* {
             union {
                 StepCbFn f;
@@ -2184,24 +2183,24 @@ namespace erim::mms
         static void* const kUploadCallbacks[4] = {
             nullptr,
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_read_chunk(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_send_chunk(dev, a);
                     return 2u;
                 }
             ),
             fn_ptr(
-                [](VirtualDevice* dev,
-                   erim::pool::Ticket* tk) noexcept -> uint32_t {
+                [](DriverVirtualDevice* dev,
+                   erim::unified::Ticket* tk) noexcept -> uint32_t {
                     const Unit a[1]{tk->value};
                     (void)MmsClientDevice::ul_chunk_ack(dev, a);
                     return 2u;
@@ -2233,7 +2232,7 @@ namespace erim::mms
             .idx   = 0u,
             .clean = &AsyncFileTransfer::cleanup
         };
-        auto* sess      = (erim::pool::SessionSlot*)(&st->routine[1]);
+        auto* sess      = (erim::unified::SessionSlot*)(&st->routine[1]);
         sess->dev       = this;
         sess->callbacks = kUploadCallbacks;
         set_step(2u, FILE_POOL, 1u);
@@ -2502,8 +2501,8 @@ namespace erim::mms
         (void)next_snap_uid;
 
         constexpr uint32_t kResolveSlots =
-            erim::pool::step_slots_v<
-                erim::snapshot::SnapResolveOrCreateReq>;  // erim:allow-check (dynamic MMS IED leaf)
+            erim::unified::step_slots_v<
+                erim::unified::SnapResolveOrCreateReq>;  // erim:allow-check (dynamic MMS IED leaf)
         constexpr uint32_t kStep1Idx = 2u;
         constexpr uint32_t kStep2Idx = kStep1Idx + kResolveSlots;
         constexpr uint32_t kNoopIdx  = kStep2Idx + 1u;
@@ -2516,7 +2515,7 @@ namespace erim::mms
             //   [2..kStep2Idx-1] = Step 1: SnapResolveOrCreate (SNAPSHOT_POOL)
             //   [kStep2Idx]      = Step 2: DeviceCall continuation (IO_POOL)
             //   [kNoopIdx]       = Noop terminator (idx = kNoopIdx -> cleanup)
-            erim::pool::Ticket::Routine<kTotalSlots, kStep1Idx, 1u> routine{};
+            erim::unified::Ticket::Routine<kTotalSlots, kStep1Idx, 1u> routine{};
 
             std::string path{};
             VarType type{VarType::Null};
@@ -2531,7 +2530,7 @@ namespace erim::mms
             }
 
             static uint32_t on_resolved(
-                VirtualDevice* dev, erim::pool::Ticket* tk
+                DriverVirtualDevice* dev, erim::unified::Ticket* tk
             ) noexcept {
                 auto* self = (MmsServerDevice*)dev;
                 auto* job  = (ExposeLeafJob*)tk->value.ptr;
@@ -2558,7 +2557,7 @@ namespace erim::mms
         };
 
         using StepCbFn =
-            uint32_t (*)(VirtualDevice*, erim::pool::Ticket*) noexcept;
+            uint32_t (*)(DriverVirtualDevice*, erim::unified::Ticket*) noexcept;
         auto fn_ptr = [](StepCbFn fn) noexcept -> void* {
             union {
                 StepCbFn f;
@@ -2623,19 +2622,19 @@ namespace erim::mms
             job->oct_val = std::move(leaf.value.oct_val);
 
             // [0] Cleanup ticket (CustomPtr -> delete ExposeLeafJob)
-            job->routine[0] = erim::pool::Ticket{
-                .head  = erim::pool::Ticket::Head::make(ServiceId::Noop),
+            job->routine[0] = erim::unified::Ticket{
+                .head  = erim::unified::Ticket::Head::make(ServiceId::Noop),
                 .idx   = 0u,
                 .clean = &ExposeLeafJob::cleanup
             };
 
             // [1] SessionSlot
-            auto* sess      = (erim::pool::SessionSlot*)(&job->routine[1]);
+            auto* sess      = (erim::unified::SessionSlot*)(&job->routine[1]);
             sess->dev       = this;
             sess->callbacks = kExposeCallbacks;
 
             // Step 1: SnapResolveOrCreate on SNAPSHOT_POOL
-            erim::snapshot::SnapResolveOrCreateReq rreq{};  // erim:allow-check (dynamic MMS IED leaf)
+            erim::unified::SnapResolveOrCreateReq rreq{};  // erim:allow-check (dynamic MMS IED leaf)
             rreq.name        = job->path.c_str();
             rreq.snap_uid    = 0u;
             rreq.device_uid  = device_uid;
@@ -2646,11 +2645,11 @@ namespace erim::mms
             rreq.out_done    = nullptr;
 
             constexpr uint32_t kStep1AbortJump = kNoopIdx - kStep1Idx;
-            job->routine[kStep1Idx]            = erim::pool::Ticket{
-                           .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::Snapshot,
-                    erim::pool::SnapTask::SnapResolveOrCreate,  // erim:allow-check (dynamic MMS IED leaf)
-                    erim::pool::SNAPSHOT_POOL,
+            job->routine[kStep1Idx]            = erim::unified::Ticket{
+                           .head = erim::unified::Ticket::Head::make(
+                    erim::unified::ServiceId::Snapshot,
+                    erim::unified::SnapTask::SnapResolveOrCreate,  // erim:allow-check (dynamic MMS IED leaf)
+                    erim::unified::SNAPSHOT_POOL,
                     0u
                 ),
                            .idx   = (kStep1AbortJump & 0xFFu) << 8u,
@@ -2659,11 +2658,11 @@ namespace erim::mms
             std::memcpy(&job->routine[kStep1Idx + 1u], &rreq, sizeof(rreq));
 
             // Step 2: Publish string/bytes + expose_snap on IO_POOL
-            job->routine[kStep2Idx] = erim::pool::Ticket{
-                .head = erim::pool::Ticket::Head::make(
-                    erim::pool::ServiceId::DeviceCall,
-                    erim::pool::DeviceTask::Call,
-                    erim::pool::IO_POOL,
+            job->routine[kStep2Idx] = erim::unified::Ticket{
+                .head = erim::unified::Ticket::Head::make(
+                    erim::unified::ServiceId::DeviceCall,
+                    erim::unified::DeviceTask::Call,
+                    erim::unified::IO_POOL,
                     1u
                 ),
                 .idx   = (1u << 8u) | ((kStep2Idx - 1u) & 0xFFu),
@@ -2671,15 +2670,15 @@ namespace erim::mms
             };
 
             // [kNoopIdx] Final Noop terminator -> triggers [0].clean(job)
-            job->routine[kNoopIdx] = erim::pool::Ticket{
-                .head = erim::pool::Ticket::Head::make(
-                    ServiceId::Noop, 0u, erim::pool::IO_POOL
+            job->routine[kNoopIdx] = erim::unified::Ticket{
+                .head = erim::unified::Ticket::Head::make(
+                    ServiceId::Noop, 0u, erim::unified::IO_POOL
                 ),
                 .idx   = kNoopIdx,
                 .value = erim::unified::Unit::zero()
             };
 
-            job->routine.store(erim::pool::SNAPSHOT_POOL);
+            job->routine.store(erim::unified::SNAPSHOT_POOL);
             ++count;
         }
         return count;
@@ -2697,27 +2696,27 @@ namespace erim::mms
             mms_submit_write(owner_key, connected, true);
         }
         m_accept_done.store(0u, std::memory_order_release);
-                erim::pool::pool(erim::pool::IO_POOL)
+                erim::unified::pool(erim::unified::IO_POOL)
             .add_threads(1u);
-        m_accept_routine[0]           = erim::pool::Ticket{};
+        m_accept_routine[0]           = erim::unified::Ticket{};
         m_accept_routine[0].value.ptr = (void*)this;
-        m_accept_routine[1]           = erim::pool::Ticket{
-                      .head = erim::pool::Ticket::Head::make(
-                erim::pool::ServiceId::DeviceCall, 0u,
-                erim::pool::IO_POOL
+        m_accept_routine[1]           = erim::unified::Ticket{
+                      .head = erim::unified::Ticket::Head::make(
+                erim::unified::ServiceId::DeviceCall, 0u,
+                erim::unified::IO_POOL
             ),
                       .idx   = 1u,
                       .value = {.ptr = (void*)&MmsServerDevice::accept_thunk}
         };
-        m_accept_routine[2] = erim::pool::Ticket{};
-        m_accept_routine.store(erim::pool::IO_POOL);
+        m_accept_routine[2] = erim::unified::Ticket{};
+        m_accept_routine.store(erim::unified::IO_POOL);
     }
 
-    erim::pool::jump<0> MmsServerDevice::accept_thunk(void* ctx) noexcept {
+    erim::unified::jump<0> MmsServerDevice::accept_thunk(void* ctx) noexcept {
         auto* self = (MmsServerDevice*)ctx;
         self->accept_loop();
         self->m_accept_done.store(1u, std::memory_order_release);
-        return erim::pool::jump<0>::Success;
+        return erim::unified::jump<0>::Success;
     }
 
     void MmsServerDevice::disconnect() {
@@ -2741,10 +2740,10 @@ namespace erim::mms
         }
     }
 
-    void MmsServerDevice::pull(SelfEntry*) {}
-    void MmsServerDevice::push(SelfEntry*, Unit) {}
+    void MmsServerDevice::pull(PublishedSnap*) {}
+    void MmsServerDevice::push(PublishedSnap*, Unit) {}
 
-    void MmsServerDevice::push(SubEntry* sub, Unit) {
+    void MmsServerDevice::push(SubscribedSnap* sub, Unit) {
         auto* vars = m_vars_snapshot.load(std::memory_order_acquire);
         if (auto it = vars->by_snap.find(sub->snap);
             it != vars->by_snap.end()) {
@@ -2833,33 +2832,33 @@ namespace erim::mms
             struct MmsSessionJob {
                 MmsServerDevice* dev;
                 std::shared_ptr<Session> sess;
-                erim::pool::Ticket::Routine<3, 1, 0> run_routine{};
+                erim::unified::Ticket::Routine<3, 1, 0> run_routine{};
 
-                static erim::pool::jump<0> run_thunk(void* ctx) noexcept {
+                static erim::unified::jump<0> run_thunk(void* ctx) noexcept {
                     auto* job = (MmsSessionJob*)ctx;
                     job->dev->session_loop(std::move(job->sess));
                     delete job;
-                    return erim::pool::jump<0>::Success;
+                    return erim::unified::jump<0>::Success;
                 }
             };
             auto* job =
                 new (std::nothrow) MmsSessionJob{this, std::move(sess), {}};
             if (job) {
-                erim::pool::pool(erim::pool::IO_POOL)
+                erim::unified::pool(erim::unified::IO_POOL)
                     .add_threads(1u);
-                job->run_routine[0]           = erim::pool::Ticket{};
+                job->run_routine[0]           = erim::unified::Ticket{};
                 job->run_routine[0].value.ptr = (void*)job;
-                job->run_routine[1]           = erim::pool::Ticket{
-                              .head = erim::pool::Ticket::Head::make(
-                        erim::pool::ServiceId::DeviceCall, 0u,
-                        erim::pool::IO_POOL
+                job->run_routine[1]           = erim::unified::Ticket{
+                              .head = erim::unified::Ticket::Head::make(
+                        erim::unified::ServiceId::DeviceCall, 0u,
+                        erim::unified::IO_POOL
                     ),
                               .idx   = 1u,
                               .value = {.ptr = (void*)&MmsSessionJob::run_thunk}
                 };
-                job->run_routine[2] = erim::pool::Ticket{};
+                job->run_routine[2] = erim::unified::Ticket{};
                 job->run_routine.store(
-                    erim::pool::IO_POOL
+                    erim::unified::IO_POOL
                 );
             }
         }

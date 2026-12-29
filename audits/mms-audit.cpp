@@ -83,7 +83,7 @@ extern "C" AUDIT_PLUGIN_EXPORT const char* erim_audit_long_help() noexcept {
         "Regras verificadas:\n"
         "  1. Rejeita nlen > 4 em BER decode_tlv (previne 64-bit content_len overflow).\n"
         "  2. Detecta ternario BER > 0xFFFF ? 5u sem caso 0xFFFFFF ? 4u.\n"
-        "  3. Detecta stub morto 'VirtualDevice* app_dev = nullptr'.\n"
+        "  3. Detecta stub morto 'DriverVirtualDevice* app_dev = nullptr'.\n"
         "\n"
         "Opt-out explicito por linha:\n"
         "  // erim:allow-check";

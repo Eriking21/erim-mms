@@ -164,7 +164,7 @@ namespace erim::mms
         bool explicit_node{false};
         uint64_t version{1};         // Incremented on every value change
         uint64_t last_change_ms{0};  // Steady-clock ms of last value mutation
-        erim::snapshot::Snap* gallery_snap{
+        erim::unified::Snap* gallery_snap{
             nullptr
         };  // Optional lock-free Snap backing this leaf in Gallery
         MmsValue value{};
@@ -332,7 +332,7 @@ namespace erim::mms
 
        private:
         mutable erim::lf::TicketBucket<
-            erim::pool::IO_POOL>
+            erim::unified::IO_POOL>
             m_actor;
         AstNode m_root;
         std::map<std::string, TypeDef> m_types;

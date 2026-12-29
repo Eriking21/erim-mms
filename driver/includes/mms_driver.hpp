@@ -17,14 +17,14 @@ namespace erim::mms
         std::atomic<uint32_t>* out_done{nullptr};
     };
 
-    static constexpr erim::snapshot::SnapDesc kMmsDeviceSnaps[] = {
-        {"dev", erim::snapshot::TypeCode::VAR_U64()},
-        {"conn", erim::snapshot::TypeCode::VAR_U64()},
+    static constexpr erim::unified::SnapDesc kMmsDeviceSnaps[] = {
+        {"dev", erim::unified::TypeCode::VAR_U64()},
+        {"conn", erim::unified::TypeCode::VAR_U64()},
     };
 
     struct MmsSnaps {
-        erim::snapshot::Snap* const dev;
-        erim::snapshot::Snap* const conn;
+        erim::unified::Snap* const dev;
+        erim::unified::Snap* const conn;
     };
 
     struct MmsLib {

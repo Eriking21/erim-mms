@@ -1,4 +1,4 @@
-// Driver Plugin VirtualDevice: mms.<2b16>.dll|so (erim-mms, hotlib v2)
+// Driver Plugin DriverVirtualDevice: mms.<2b16>.dll|so (erim-mms, hotlib v2)
 // Zero ERIM dllimport, zero #if _WIN32, zero spin-loops, zero notify_all(),
 // zero _cast<, zero .text pointers in Tickets!
 
@@ -31,17 +31,17 @@ namespace
     using erim::mms::MmsLib;
     using erim::mms::MmsPeerCloseReq;
     using erim::mms::MmsPendingReq;
-    using erim::pool::DeviceTask;
-        using erim::pool::ServiceId;
-    using erim::pool::SessionSlot;
-    using erim::pool::step_jump;
-    using erim::pool::Ticket;
-    using erim::snapshot::SelfEntry;
-    using erim::snapshot::Snap;
-    using erim::snapshot::SubEntry;
-    using erim::snapshot::TypeCode;
+    using erim::unified::DeviceTask;
+        using erim::unified::ServiceId;
+    using erim::unified::SessionSlot;
+    using erim::unified::step_jump;
+    using erim::unified::Ticket;
+    using PublishedSnap = erim::unified::DriverVirtualDevice::PublishedSnap;
+    using erim::unified::Snap;
+    using SubscribedSnap = erim::unified::DriverVirtualDevice::SubscribedSnap;
+    using erim::unified::TypeCode;
     using erim::unified::Unit;
-    using erim::snapshot::VirtualDevice;
+    using erim::unified::DriverVirtualDevice;
 
     constexpr std::string_view kRemoteCloseAppPath = "sys.device0.connected";
     constexpr std::string_view kRemoteCloseCfgPath = "sys.config.connected";
@@ -187,23 +187,23 @@ namespace
         uint8_t* token_ptr, const Snap* snap, const T& v
     ) noexcept {
         if (!snap) return false;
-        erim::snapshot::SnapWriteReq req{};
+        erim::unified::SnapWriteReq req{};
         req.ro_snap   = snap;
         req.token_ptr = token_ptr;
         if constexpr (
             std::is_same_v<
                 std::decay_t<T>,
-                erim::TrivialVarlen<const char, erim::pool::TicketHead>>) {
+                erim::TrivialVarlen<const char, erim::unified::TicketHead>>) {
             req.val.ptr = (void*)v.ptr;
         } else {
             req.val = Unit{(uint64_t)v};
         }
         req.out_status = nullptr;
         req.out_done   = nullptr;
-        return erim::Routine<erim::pool::SNAPSHOT_POOL>()
+        return erim::Routine<erim::unified::SNAPSHOT_POOL>()
             .service<
-                erim::pool::ServiceId::Snapshot,
-                erim::pool::SnapTask::SnapWrite>(req)
+                erim::unified::ServiceId::Snapshot,
+                erim::unified::SnapTask::SnapWrite>(req)
             .deliver();
     }
 
@@ -230,9 +230,9 @@ namespace
         }
         if (tc.is_vec()) {
             std::string s = erim::ber::decode_string(dn.value);
-            erim::pool::TrivialVarlen<const char> vec{};
+            erim::unified::TrivialVarlen<const char> vec{};
             if (!s.empty()) {
-                vec = erim::pool::TrivialVarlen<const char>(s.data(), s.size());
+                vec = erim::unified::TrivialVarlen<const char>(s.data(), s.size());
                 if (!vec.ptr) return false;
             }
             return mms_submit_write(nullptr, snap, vec);
@@ -241,15 +241,15 @@ namespace
     }
 
     // Dispatches a 0-arg callback on COMMUNICATION_MANAGERS with version pinning
-    bool dispatch_comm_loop(VirtualDevice* dev, uint8_t cb_idx) noexcept {
+    bool dispatch_comm_loop(DriverVirtualDevice* dev, uint8_t cb_idx) noexcept {
         void* const* cbs = (dev && dev->version_callbacks)
                                ? dev->version_callbacks
                                : g_self_cbs;
         if (!dev || !cbs || cb_idx == 0u) return false;
 
-        erim::pool::pool(erim::pool::IO_POOL).add_threads(1u);
-        Ticket* base = erim::pool::routine_bucket_alloc(
-            2u, erim::pool::IO_POOL, 3u, 1u, 4u, 4u
+        erim::unified::pool(erim::unified::IO_POOL).add_threads(1u);
+        Ticket* base = erim::unified::routine_bucket_alloc(
+            2u, erim::unified::IO_POOL, 3u, 1u, 4u, 4u
         );
         if (!base) return false;
 
@@ -262,7 +262,7 @@ namespace
             .head = Ticket::Head::make(
                 ServiceId::DeviceCall,
                 DeviceTask::Call,
-                erim::pool::IO_POOL,
+                erim::unified::IO_POOL,
                 cb_idx
             ),
             .idx   = (1u << 8u) | 1u,
@@ -275,16 +275,16 @@ namespace
         };
         const Ticket master{
             .head = Ticket::Head::make(
-                ServiceId::Master, 0u, erim::pool::IO_POOL
+                ServiceId::Master, 0u, erim::unified::IO_POOL
             ),
             .idx     = 3u,
             .routine = base
         };
-        erim::pool::pool(erim::pool::IO_POOL).store(master);
+        erim::unified::pool(erim::unified::IO_POOL).store(master);
         return true;
     }
 
-    class MmsScadaDeviceBase : public VirtualDevice {
+    class MmsScadaDeviceBase : public DriverVirtualDevice {
        public:
         uint8_t mms_role{0u};  // 0 = ConfigServer, 1 = MasterClient
     };
@@ -335,9 +335,9 @@ namespace
                 mms_submit_write(owner_key, connected, false);
         }
 
-        void pull(SelfEntry*) {}
-        void push(SelfEntry*, Unit) {}
-        void push(SubEntry*, Unit) {}
+        void pull(PublishedSnap*) {}
+        void push(PublishedSnap*, Unit) {}
+        void push(SubscribedSnap*, Unit) {}
         void sync() {}
 
         bool send_peer_close(bool close_peer_app) noexcept {
@@ -405,7 +405,7 @@ namespace
         MmsPairParams m_pair;
         erim::net::socket_t m_listen_fd{erim::net::kInvalidSocket};
         std::atomic<bool> m_running{false};
-        erim::lf::TicketBucket<erim::pool::IO_POOL>
+        erim::lf::TicketBucket<erim::unified::IO_POOL>
             m_sess_actor{};
         std::shared_ptr<MmsConnection> m_active_conn;
 
@@ -609,7 +609,7 @@ namespace
                 return;
             }
 
-            const uint64_t now_us = erim::pool::clock_hardware_now_us();
+            const uint64_t now_us = erim::unified::clock_hardware_now_us();
             if (m_last_attempt_us != 0u
                 && now_us < m_last_attempt_us + 100'000u)
                 return;
@@ -661,9 +661,9 @@ namespace
                 force_close_now();
         }
 
-        void pull(SelfEntry*) {}
+        void pull(PublishedSnap*) {}
 
-        void push(SelfEntry* entry, Unit in) {
+        void push(PublishedSnap* entry, Unit in) {
             for (auto& kv : m_queued_writes) {
                 if (kv.first == entry) {
                     kv.second = in;
@@ -673,7 +673,7 @@ namespace
             m_queued_writes.emplace_back(entry, in);
         }
 
-        void push(SubEntry*, Unit) {}
+        void push(SubscribedSnap*, Unit) {}
 
         void sync() {
             if (!m_alive.load(std::memory_order_acquire) || !m_conn) {
@@ -688,7 +688,7 @@ namespace
                 m_need_initial_snapshot = false;
                 const size_t n          = self_vars.count();
                 for (size_t i = 0u; i < n; ++i) {
-                    SelfEntry* e = &self_vars[i];
+                    PublishedSnap* e = &self_vars[i];
                     if (!e->snap) continue;
                     const Unit cur = e->snap->pull(Snap::Input);
                     bool found          = false;
@@ -707,7 +707,7 @@ namespace
                 std::vector<std::pair<std::string, std::vector<uint8_t>>> batch;
                 batch.reserve(m_queued_writes.size());
 
-                std::pair<SelfEntry*, Unit> seq_item{
+                std::pair<PublishedSnap*, Unit> seq_item{
                     nullptr, Unit::zero()
                 };
                 for (const auto& kv : m_queued_writes) {
@@ -823,7 +823,7 @@ namespace
         uint64_t m_last_attempt_us{0u};
 
         static constexpr size_t kPendingCap = 256u;
-        std::vector<std::pair<SelfEntry*, Unit>> m_queued_writes;
+        std::vector<std::pair<PublishedSnap*, Unit>> m_queued_writes;
         std::array<std::atomic<uint32_t>, kPendingCap> m_pending_ids{};
 
         bool insert_pending_id(uint32_t inv) noexcept {
@@ -881,7 +881,7 @@ namespace
     };
 
     // ── Exported hotlib v2 Callbacks ─────────────────────────────────────────
-    step_jump<void> op_start(VirtualDevice* raw) noexcept {
+    step_jump<void> op_start(DriverVirtualDevice* raw) noexcept {
         auto* base = (MmsScadaDeviceBase*)raw;
         if (base->mms_role == 0u)
             ((MmsConfigServerDevice*)base)->connect();
@@ -890,7 +890,7 @@ namespace
         return step_jump<void>::Success;
     }
 
-    step_jump<void> op_stop(VirtualDevice* raw) noexcept {
+    step_jump<void> op_stop(DriverVirtualDevice* raw) noexcept {
         auto* base = (MmsScadaDeviceBase*)raw;
         if (base->mms_role == 0u)
             ((MmsConfigServerDevice*)base)->disconnect();
@@ -900,7 +900,7 @@ namespace
     }
 
     step_jump<MmsPeerCloseReq>
-    op_peer_close(VirtualDevice* raw, const MmsPeerCloseReq& req) noexcept {
+    op_peer_close(DriverVirtualDevice* raw, const MmsPeerCloseReq& req) noexcept {
         auto* base    = (MmsScadaDeviceBase*)raw;
         const bool ok = (base->mms_role == 0u)
                             ? ((MmsConfigServerDevice*)base)
@@ -914,7 +914,7 @@ namespace
     }
 
     step_jump<MmsPendingReq>
-    op_pending_count(VirtualDevice* raw, const MmsPendingReq& req) noexcept {
+    op_pending_count(DriverVirtualDevice* raw, const MmsPendingReq& req) noexcept {
         const auto* base = (const MmsScadaDeviceBase*)raw;
         const uint32_t c =
             (base->mms_role == 1u)
@@ -928,17 +928,17 @@ namespace
         return step_jump<MmsPendingReq>::Success;
     }
 
-    step_jump<void> op_accept_loop(VirtualDevice* raw) noexcept {
+    step_jump<void> op_accept_loop(DriverVirtualDevice* raw) noexcept {
         ((MmsConfigServerDevice*)raw)->run_accept_loop();
         return step_jump<void>::Success;
     }
 
-    step_jump<void> op_reader_loop(VirtualDevice* raw) noexcept {
+    step_jump<void> op_reader_loop(DriverVirtualDevice* raw) noexcept {
         ((MmsMasterClientDevice*)raw)->run_reader_loop();
         return step_jump<void>::Success;
     }
 
-    VirtualDevice* create_mms_device(
+    DriverVirtualDevice* create_mms_device(
         const char* url, uint32_t url_len, uint32_t device_uid
     ) noexcept {
         const std::string_view raw = (url && url_len > 0u)
@@ -958,7 +958,7 @@ namespace
         return dev;
     }
 
-    void destroy_mms_device(VirtualDevice* dev) noexcept {
+    void destroy_mms_device(DriverVirtualDevice* dev) noexcept {
         if (!dev) return;
         auto* base = (MmsScadaDeviceBase*)dev;
         if (base->mms_role == 0u)
@@ -990,7 +990,7 @@ namespace
     static uint32_t mms_start(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
+                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_start(raw);
@@ -999,7 +999,7 @@ namespace
     static uint32_t mms_stop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
+                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_stop(raw);
@@ -1009,7 +1009,7 @@ namespace
     mms_peer_close(erim::mms::MmsSnaps& snaps, Ticket* tk) noexcept {
         auto* raw =
             snaps.dev
-                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
+                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<MmsPeerCloseReq>::Success;
         return (uint32_t)op_peer_close(raw, ticket_arg<MmsPeerCloseReq>(tk));
@@ -1019,7 +1019,7 @@ namespace
     mms_pending_count(erim::mms::MmsSnaps& snaps, Ticket* tk) noexcept {
         auto* raw =
             snaps.dev
-                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
+                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<MmsPendingReq>::Success;
         return (uint32_t)op_pending_count(raw, ticket_arg<MmsPendingReq>(tk));
@@ -1029,7 +1029,7 @@ namespace
     mms_accept_loop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
+                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_accept_loop(raw);
@@ -1039,7 +1039,7 @@ namespace
     mms_reader_loop(erim::mms::MmsSnaps& snaps, Ticket*) noexcept {
         auto* raw =
             snaps.dev
-                ? (VirtualDevice*)snaps.dev->pull<uintptr_t>()
+                ? (DriverVirtualDevice*)snaps.dev->pull<uintptr_t>()
                 : nullptr;
         if (!raw) return (uint32_t)step_jump<void>::Success;
         return (uint32_t)op_reader_loop(raw);

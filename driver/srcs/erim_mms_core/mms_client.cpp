@@ -54,28 +54,28 @@ namespace erim::mms
 
         m_connected.store(true, std::memory_order_release);
         m_reader_done.store(0u, std::memory_order_release);
-        erim::pool::pool(erim::pool::IO_POOL)
+        erim::unified::pool(erim::unified::IO_POOL)
             .add_threads(1u);
-        m_reader_routine[0]           = erim::pool::Ticket{};
+        m_reader_routine[0]           = erim::unified::Ticket{};
         m_reader_routine[0].value.ptr = (void*)this;
-        m_reader_routine[1]           = erim::pool::Ticket{
-                      .head = erim::pool::Ticket::Head::make(
-                erim::pool::ServiceId::DeviceCall, 0u,
-                erim::pool::IO_POOL
+        m_reader_routine[1]           = erim::unified::Ticket{
+                      .head = erim::unified::Ticket::Head::make(
+                erim::unified::ServiceId::DeviceCall, 0u,
+                erim::unified::IO_POOL
             ),
                       .idx   = 1u,
                       .value = {.ptr = (void*)&MmsClient::reader_thunk}
         };
-        m_reader_routine[2] = erim::pool::Ticket{};
-        m_reader_routine.store(erim::pool::IO_POOL);
+        m_reader_routine[2] = erim::unified::Ticket{};
+        m_reader_routine.store(erim::unified::IO_POOL);
         return true;
     }
 
-    erim::pool::jump<0> MmsClient::reader_thunk(void* ctx) noexcept {
+    erim::unified::jump<0> MmsClient::reader_thunk(void* ctx) noexcept {
         auto* self = (MmsClient*)ctx;
         self->reader_loop();
         self->m_reader_done.store(1u, std::memory_order_release);
-        return erim::pool::jump<0>::Success;
+        return erim::unified::jump<0>::Success;
     }
 
     void MmsClient::sweep_pending_timeouts(uint64_t now_ms) {

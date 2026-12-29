@@ -56,7 +56,7 @@ namespace erim::mms
        private:
         erim::net::socket_t m_sock{erim::net::kInvalidSocket};
         std::unique_ptr<erim::tls::TlsConnection> m_tls;
-        erim::lf::TicketBucket<erim::pool::IO_POOL>
+        erim::lf::TicketBucket<erim::unified::IO_POOL>
             m_send_actor;
         bool m_osi_mode{true};
         uint32_t m_max_tpdu{1024};

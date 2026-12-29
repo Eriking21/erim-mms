@@ -125,11 +125,11 @@ namespace erim::mms
         std::unique_ptr<MmsConnection> m_conn;
         std::atomic<bool> m_connected{false};
         std::atomic<uint32_t> m_next_invoke{1};
-        erim::pool::Ticket::Routine<3, 1, 0> m_reader_routine{};
+        erim::unified::Ticket::Routine<3, 1, 0> m_reader_routine{};
         std::atomic<uint32_t> m_reader_done{1u};
-        static erim::pool::jump<0> reader_thunk(void* ctx) noexcept;
+        static erim::unified::jump<0> reader_thunk(void* ctx) noexcept;
 
-        erim::lf::TicketBucket<erim::pool::IO_POOL>
+        erim::lf::TicketBucket<erim::unified::IO_POOL>
             m_cb_actor;
         ReportCallback m_report_cb;
 
