@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <string_view>
 
@@ -89,6 +88,20 @@ extern "C" AUDIT_PLUGIN_EXPORT const char* erim_audit_long_help() noexcept {
         "  // erim:allow-check";
 }
 
+namespace {
+    static size_t erim_fmt_loc_u64(char* dst, size_t cap, const char* prefix, size_t v) noexcept {
+        if (!dst || cap == 0u) return 0u;
+        size_t pos = 0u;
+        if (prefix) { while (prefix[pos] != '\0' && pos + 1u < cap) { dst[pos] = prefix[pos]; ++pos; } }
+        char rev[24]{};
+        size_t n = 0u;
+        do { rev[n++] = (char)('0' + (v % 10u)); v /= 10u; } while (v != 0u && n < sizeof(rev));
+        while (n > 0u && pos + 1u < cap) dst[pos++] = rev[--n];
+        dst[pos] = '\0';
+        return pos;
+    }
+}
+
 extern "C" AUDIT_PLUGIN_EXPORT bool erim_audit_plugin(
     const char*,
     const uint8_t* data,
@@ -121,7 +134,7 @@ extern "C" AUDIT_PLUGIN_EXPORT bool erim_audit_plugin(
         if (opt_out || t.empty() || t[0] == '#') continue;
 
         char loc[32]{};
-        std::snprintf(loc, sizeof(loc), "L%u", line_no);
+        erim_fmt_loc_u64(loc, sizeof(loc), "L", (size_t)(line_no));
 
         if (t.find("nlen > 8") != std::string_view::npos) {
             emit(
