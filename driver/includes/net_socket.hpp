@@ -1,6 +1,8 @@
 #pragma once
 
-#if defined(_WIN32)
+#if defined(ESP_PLATFORM) || defined(ERIM_RTOS)  // erim:allow-check
+#    include "net_socket.rtos.hpp"
+#elif defined(_WIN32)  // erim:allow-check
 #    include "net_socket.win.hpp"
 #else
 #    include "net_socket.unix.hpp"
